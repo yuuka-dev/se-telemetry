@@ -63,6 +63,17 @@ namespace SolarExpanseTelemetry.GameAccess
         private readonly PropertyInfo _currentLanguage;
         private readonly MethodInfo _translate;
 
+        // 建設費の支払いと払い戻し（ObjectInfoData の ResourcePrice 版）
+        private readonly List<MethodInfo> _oneOffMethods = new List<MethodInfo>();
+
+        /// <summary>在庫を変える呼び出しの前に控えた，持ち主と行と量．</summary>
+        private sealed class StockBefore
+        {
+            public object Owner;
+            public object[] Rows;
+            public double?[] Values;
+        }
+
         /// <param name="warn">警告の通知先．同じ内容は 1 回しか通知しない．</param>
         public GameReader(Action<string> warn)
         {
@@ -109,7 +120,33 @@ namespace SolarExpanseTelemetry.GameAccess
             _currentLanguage = FindProperty(languageManager, "CurrentLocSet");
             _translate = FindMethod(languageManager, "Get", new[] { typeof(string), typeof(string) });
 
+            // 建設費（施設・宇宙船など）の支払いと払い戻しだけが，ResourcePrice を受け取る版を通る．
+            // 毎日・毎月続く生産や消費は別のメソッドを通る（docs/dll-analysis.md の 8 節）
+            Type resourcePrice = FindType("Game.UI.Windows.Elements.SpaceCraftConstructElements.ResourcePrice");
+            if (resourcePrice != null)
+            {
+                AddOneOffMethod(FindMethod(objectInfoData, "RemoveResource", new[] { resourcePrice }));
+                AddOneOffMethod(FindMethod(objectInfoData, "AddResources", new[] { resourcePrice }));
+            }
+
             _nextMonthRef = CreateNextMonthRef();
+        }
+
+        private void AddOneOffMethod(MethodInfo method)
+        {
+            if (method != null)
+            {
+                _oneOffMethods.Add(method);
+            }
+        }
+
+        /// <summary>一時的な出入りを数えるためにフックするメソッドの数（すべて見つかった場合）．</summary>
+        public const int OneOffMethodCount = 2;
+
+        /// <summary>建設費の支払いと払い戻しのメソッド．見つかったものだけが入る．</summary>
+        public IList<MethodInfo> OneOffMethods
+        {
+            get { return _oneOffMethods; }
         }
 
         /// <summary>解決できなかった型・メンバーの名前．空ならすべて見つかっている．</summary>
@@ -165,10 +202,74 @@ namespace SolarExpanseTelemetry.GameAccess
         }
 
         /// <summary>
+        /// 在庫を変える呼び出しの直前に，その天体の在庫の行と量を控える．
+        /// 戻り値はそのまま <see cref="RecordStockChanges"/> に渡す．控えられなければ null．
+        /// </summary>
+        /// <param name="objectInfoData">ゲームの ObjectInfoData．</param>
+        public object CaptureStock(object objectInfoData)
+        {
+            var rows = GetProperty(_dataStock, objectInfoData) as IList;
+            if (rows == null || rows.Count == 0)
+            {
+                return null;
+            }
+            var before = new StockBefore
+            {
+                Owner = objectInfoData,
+                Rows = new object[rows.Count],
+                Values = new double?[rows.Count],
+            };
+            for (int i = 0; i < rows.Count; i++)
+            {
+                object row = rows[i];
+                before.Rows[i] = row;
+                before.Values[i] = row != null ? ToDouble(GetProperty(_rowValue, row)) : null;
+            }
+            return before;
+        }
+
+        /// <summary>
+        /// <see cref="CaptureStock"/> で控えた量と今の量を比べ，変わったぶんを一時的な出入りとして台帳に足す．
+        /// 引数の中身（何をいくら払うか）ではなく実際の変化を見るので，
+        /// 在庫が足りずに払えなかった呼び出しは自然に数えない．
+        /// </summary>
+        public void RecordStockChanges(object captured, OneOffLedger ledger)
+        {
+            var before = captured as StockBefore;
+            if (before == null || ledger == null)
+            {
+                return;
+            }
+            for (int i = 0; i < before.Rows.Length; i++)
+            {
+                object row = before.Rows[i];
+                if (row == null || !before.Values[i].HasValue)
+                {
+                    continue;
+                }
+                double? after = ToDouble(GetProperty(_rowValue, row));
+                if (!after.HasValue || after.Value == before.Values[i].Value)
+                {
+                    continue;
+                }
+                // 台帳は行ではなく「持ち主と資源 ID」で引く．変わった行だけ ID を調べる
+                ledger.Record(before.Owner, ReadResourceId(row), after.Value - before.Values[i].Value);
+            }
+        }
+
+        /// <summary>在庫の行の資源 ID．読めなければ null．</summary>
+        private string ReadResourceId(object row)
+        {
+            object resource = GetProperty(_rowResource, row);
+            return IsAlive(resource) ? GetProperty(_resourceId, resource) as string : null;
+        }
+
+        /// <summary>
         /// 現在のテレメトリを読み取る．前回値・通し番号は入れない（SnapshotHistory が埋める）．
         /// ゲームがまだロードされていないときは，天体が空のスナップショットを返す．
         /// </summary>
-        public TelemetrySnapshot Read(object timeController)
+        /// <param name="oneOff">一時的な出入りの台帳．追跡していないときは null（JSON の oneOff も null になる）．</param>
+        public TelemetrySnapshot Read(object timeController, OneOffLedger oneOff)
         {
             var snapshot = new TelemetrySnapshot();
 
@@ -197,7 +298,7 @@ namespace SolarExpanseTelemetry.GameAccess
                 }
                 try
                 {
-                    BodySnapshot body = ReadBody(objectInfo, player, nameCache);
+                    BodySnapshot body = ReadBody(objectInfo, player, nameCache, oneOff);
                     if (body != null)
                     {
                         snapshot.Bodies.Add(body);
@@ -212,7 +313,7 @@ namespace SolarExpanseTelemetry.GameAccess
             return snapshot;
         }
 
-        private BodySnapshot ReadBody(object objectInfo, object player, Dictionary<string, string> nameCache)
+        private BodySnapshot ReadBody(object objectInfo, object player, Dictionary<string, string> nameCache, OneOffLedger oneOff)
         {
             object data = FindPlayerData(objectInfo, player);
             if (data == null)
@@ -223,7 +324,7 @@ namespace SolarExpanseTelemetry.GameAccess
             long? crew = ToLong(GetProperty(_dataCrew, data));
             var facilities = GetProperty(_dataFacilities, data) as ICollection;
             bool hasStock;
-            List<ResourceAmount> stock = ReadStock(data, nameCache, out hasStock);
+            List<ResourceAmount> stock = ReadStock(data, nameCache, oneOff, out hasStock);
 
             // 拠点も人も在庫も無い天体は，プレイヤーにとって意味が無いので出さない
             bool hasFacility = facilities != null && facilities.Count > 0;
@@ -281,7 +382,7 @@ namespace SolarExpanseTelemetry.GameAccess
         /// <summary>
         /// 会社の資源在庫を読む．量がゼロの資源もそのまま返す（省くかどうかは SnapshotHistory が前回値を見て決める）．
         /// </summary>
-        private List<ResourceAmount> ReadStock(object data, Dictionary<string, string> nameCache, out bool hasStock)
+        private List<ResourceAmount> ReadStock(object data, Dictionary<string, string> nameCache, OneOffLedger oneOff, out bool hasStock)
         {
             hasStock = false;
             var result = new List<ResourceAmount>();
@@ -310,7 +411,14 @@ namespace SolarExpanseTelemetry.GameAccess
 
                 // 読み取れなかったときは null のまま渡す（ゼロにすると本当のゼロと区別できない）
                 double? value = ToDouble(GetProperty(_rowValue, row));
-                result.Add(new ResourceAmount { Id = id, Name = Translate(id, nameCache), Value = value });
+                result.Add(new ResourceAmount
+                {
+                    Id = id,
+                    Name = Translate(id, nameCache),
+                    Value = value,
+                    // 追跡していないときは「一時的な出入りは無かった」と言い切れないので null にする
+                    OneOff = oneOff != null ? oneOff.Get(data, id) : (double?)null,
+                });
             }
 
             // 人口と蓄電量は専用の欄で出しているので，在庫からは外す．

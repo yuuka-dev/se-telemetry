@@ -42,6 +42,13 @@ namespace SolarExpanseTelemetry
         private string _waitingJson;
 
         private readonly SnapshotHistory _history = new SnapshotHistory();
+
+        /// <summary>建設費などの一時的な出入り．前回の採取から今回までのぶんを貯める．</summary>
+        private readonly OneOffLedger _oneOff = new OneOffLedger();
+
+        /// <summary>一時的な出入りを追跡できているか．できていなければ JSON の oneOff は null にする．</summary>
+        private bool _oneOffTracking;
+
         private GameReader _reader;
         private Harmony _harmony;
         private TelemetryHttpServer _server;
@@ -95,6 +102,26 @@ namespace SolarExpanseTelemetry
             catch (Exception ex)
             {
                 Logger.LogError("月次 Tick へのフックに失敗しました．テレメトリは更新されません: " + ex);
+            }
+
+            // 建設費の追跡は付加的な機能．失敗しても在庫の配信は続ける
+            try
+            {
+                int patched = OneOffPatch.Apply(_harmony, _reader, _oneOff, message => Logger.LogError(message));
+                _oneOffTracking = patched == GameReader.OneOffMethodCount;
+                if (_oneOffTracking)
+                {
+                    Logger.LogInfo("建設費などの一時的な出入りを追跡します．");
+                }
+                else
+                {
+                    Logger.LogWarning("建設費の支払い処理が見つからないため，一時的な出入りは追跡しません（残り月数に建設費が混ざります）．");
+                }
+            }
+            catch (Exception ex)
+            {
+                _oneOffTracking = false;
+                Logger.LogError("建設費の追跡のフックに失敗しました．一時的な出入りは追跡しません: " + ex);
             }
 
             _server = new TelemetryHttpServer(
@@ -185,10 +212,12 @@ namespace SolarExpanseTelemetry
                 // 別のセーブに切り替わった．前のセーブの値を見せ続けないよう，いったん待機中に戻す
                 _history.Reset();
                 _latestJson = null;
+                // 前のセーブで貯めたぶんと，ロード中の出入りは数えない
+                _oneOff.Clear();
             }
 
             Stopwatch stopwatch = Stopwatch.StartNew();
-            TelemetrySnapshot snapshot = _reader.Read(request.TimeController);
+            TelemetrySnapshot snapshot = _reader.Read(request.TimeController, _oneOffTracking ? _oneOff : null);
             bool empty = snapshot.Bodies.Count == 0;
 
             // 天体が 1 つも採れないのは，ロード直後で生成が終わっていないなど一時的な場合が多い．
@@ -201,6 +230,10 @@ namespace SolarExpanseTelemetry
 
             snapshot.MonthTick = request.IsMonthTick;
             _history.Apply(snapshot);
+            // 前回値が今回の量に進んだので，台帳もここで空にして同じ区切りにそろえる
+            // （値はスナップショットに写してある）．このあとの JSON 化で失敗しても，期間はずれない．
+            // 上で配信を見送ったとき（天体が空）は空にせず，やり直しの採取に持ち越す
+            _oneOff.Clear();
             _latestJson = TelemetryJsonWriter.Write(snapshot, PluginVersion);
             stopwatch.Stop();
 

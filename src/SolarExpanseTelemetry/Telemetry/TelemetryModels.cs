@@ -80,5 +80,11 @@ namespace SolarExpanseTelemetry.Telemetry
 
         /// <summary>前回採取したときの量．前回値が無ければ null．</summary>
         public double? Prev;
+
+        /// <summary>
+        /// 前回の採取から今回までの，建設費などの一時的な出入りの合計．支出なら負，払い戻しなら正．
+        /// 何も無ければ 0．追跡できないとき（フック先が見つからない，など）は null．
+        /// </summary>
+        public double? OneOff;
     }
 }

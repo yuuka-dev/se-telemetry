@@ -370,6 +370,13 @@
       color: var(--muted);
     }
 
+    /* 前月比のうち，建設費などの 1 回きりの出入り．尽きるまでの計算からは除いている */
+    .body .one-off {
+      display: block;
+      font-size: 0.75rem;
+      color: var(--muted);
+    }
+
     .body tr.alert th,
     .body tr.alert td {
       background: var(--alert-wash);
@@ -477,6 +484,15 @@
       /** 尽きるまでの月数がこれ未満なら警告する． */
       var TTL_ALERT_MONTHS = 12;
 
+      /** 一時的な出入りを引いた残りがこれ未満なら，小数の誤差とみなしてゼロにする． */
+      var STEADY_EPSILON = 1e-6;
+
+      /** 上の許容を量に比例させるときの係数（倍精度の誤差は量の 1e-16 倍ほど．余裕を見て 1e-12）． */
+      var STEADY_RELATIVE_EPSILON = 1e-12;
+
+      /** 一時的な出入り（期間の合計）がこれ未満なら無かったものとして扱う．小数 2 桁の表示で 0 になる大きさ． */
+      var ONE_OFF_MIN = 0.005;
+
       var DAY_MS = 86400000;
 
       function isNumber(value) {
@@ -551,6 +567,7 @@
 
       /**
        * 資源 1 行ぶんの前月比（1 か月あたりの増減）と，尽きるまでの月数を求める．
+       * 尽きるまでの月数は，建設費などの一時的な出入りを除いた「続くペース」で計算する．
        * 求められない項目は null のままにする．
        */
       function analyze(resource, months) {
@@ -561,7 +578,12 @@
           id: id,
           name: textOrNull(resource.name) || id || '?',
           value: value,
+          // 前月比．実際の増減を 1 か月あたりに直したもの
           delta: null,
+          // そのうち建設費などの一時的な出入り（1 か月あたり）．無ければ null
+          oneOff: null,
+          // 続くペース．前月比から一時的な出入りを除いたもの
+          steady: null,
           ttl: null,
           critical: false,
         };
@@ -569,9 +591,28 @@
           return row;
         }
         row.delta = (value - prev) / months;
-        if (row.delta < 0) {
+        row.steady = row.delta;
+
+        // oneOff は期間の合計で届く．建設費が混ざったままだと，1 回きりの支出で残り月数が短く出る
+        var oneOffTotal = numberOrNull(resource.oneOff);
+        // 量が大きいほど小数の誤差も大きくなるので，許容は量に比例させる
+        var scale = Math.max(Math.abs(value), Math.abs(prev));
+        // 支払いと払い戻しが打ち消し合うと，誤差だけが残って届くことがある（実機で 1e-7 程度を観測）．
+        // 表示できない大きさの出入りは無かったものとして扱い，「うち建設など 0」と出さない
+        var oneOffMin = Math.max(ONE_OFF_MIN, STEADY_RELATIVE_EPSILON * scale);
+        if (oneOffTotal !== null && Math.abs(oneOffTotal) >= oneOffMin) {
+          row.oneOff = oneOffTotal / months;
+          row.steady = row.delta - row.oneOff;
+          var tolerance = Math.max(STEADY_EPSILON, STEADY_RELATIVE_EPSILON * scale);
+          if (Math.abs(row.steady) < tolerance) {
+            // 引き算の小数の誤差だけが残った．続く増減は無い
+            row.steady = 0;
+          }
+        }
+
+        if (row.steady < 0) {
           // 枯渇した月は value が 0 で届く
-          row.ttl = value <= 0 ? 0 : value / -row.delta;
+          row.ttl = value <= 0 ? 0 : value / -row.steady;
           row.critical = row.ttl < TTL_ALERT_MONTHS;
         }
         return row;
@@ -831,6 +872,8 @@
         blank: '—',
         depleted: '枯渇',
         soon: 'まもなく',
+        oneOff: 'うち建設など {0}',
+        ttlBasis: '建設費などの 1 回きりの出入りを除いたペース（月あたり {0}）で計算しています．',
         digitsLabel: '数値の表示',
         modes: { full: '詳細', integer: '整数', compact: '簡易' },
         modeHints: {
@@ -1068,6 +1111,12 @@
         var deltaClass = row.delta === null ? null : row.delta > 0 ? 'gain' : row.delta === 0 ? 'blank' : null;
         var deltaCell = cell(deltaClass, logic.formatDelta(row.delta, LOCALE, numberMode));
         hintFull(deltaCell, logic.formatDelta(row.delta, LOCALE, 'full'));
+        if (row.oneOff !== null) {
+          // 建設費などの 1 回きりの出入り．前月比には入っているが，尽きるまでの計算からは除いている
+          var note = el('small', 'one-off', fill(TEXT.oneOff, logic.formatDelta(row.oneOff, LOCALE, numberMode)));
+          hintFull(note, fill(TEXT.oneOff, logic.formatDelta(row.oneOff, LOCALE, 'full')));
+          deltaCell.appendChild(note);
+        }
         line.appendChild(deltaCell);
 
         var ttl = null;
@@ -1075,7 +1124,12 @@
           var remaining = describeTtl(row.ttl);
           ttl = remaining.unit ? remaining.main + ' ' + remaining.unit : remaining.main;
         }
-        line.appendChild(cell('ttl', ttl));
+        var ttlCell = cell('ttl', ttl);
+        if (row.oneOff !== null) {
+          // 「残量 ÷ 前月比」と合わない理由を，マウスを重ねたときに示す
+          ttlCell.title = fill(TEXT.ttlBasis, logic.formatDelta(row.steady, LOCALE, 'full'));
+        }
+        line.appendChild(ttlCell);
         return line;
       }
 

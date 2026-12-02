@@ -142,3 +142,49 @@ dotnet ilspycmd -p -o decompiled -r $m "$m\Assembly-CSharp.dll"
 - セーブのロード時に `TimeController` / `ObjectInfoManager` が作り直されるかどうか．
 - `ObjectInfoData.ListRowResourcesData` の getter は，セーブ用に縮めたリストを元に戻す処理を含む．ゲーム自身も毎日の処理（`ObjectInfo.OnEachDayUpdateStorageAndDepositsBalance`）で全天体ぶんこの getter を呼んでいるので，プラグインが読んでも状態は変わらない見込み．実機では未確認．
 - 天体の ID には `ObjectInfo.id`（public フィールド `int`，初期値 -1）を使っている．セーブをまたいで変わらないかは未確認．
+
+## 8. 在庫が増減する経路（2026-12-02，issue #13）
+
+前月比は在庫の差で出すので，1 回きりの支出が混ざる．建設費だけを分けて数えるために，在庫を変えるメソッドの使い分けを調べた．
+
+### 建設費だけが通るメソッド
+
+| メソッド（`ObjectInfoData`） | 通るもの |
+|---|---|
+| `RemoveResource(ResourcePrice)` | 施設・増築・宇宙船・打ち上げ機の建設費（プレイヤーも AI 会社も）．未払いの建造のために親天体から資源を引く処理（`UIRowFacility`・`UIRowRocket`） |
+| `AddResources(ResourcePrice)` | 建設の取り消し（`Facility.CancelBuild`・`SpacecraftConstructData.CancelBuild`）と解体（`Facility.Scrap`・`Spacecraft.Scrap`）の払い戻し．上の「親天体から引く」の受け取り側．宇宙ステーションを撤去したときの，親天体の低軌道への在庫の移し替え（`TransferResourcesTo`．呼び出しは `UIObjectName` の 1 か所） |
+
+- `ResourcePrice` の型は `Game.UI.Windows.Elements.SpaceCraftConstructElements.ResourcePrice`．
+- `RemoveResource(ResourcePrice)` は，資源か資金が足りなければ何も引かずに `false` を返す．建設待ちの品目があると毎日呼ばれ，足りた日に 1 回で払う．
+- 2 つとも戻り値は `bool`，public のインスタンスメソッド．
+
+### 毎日・毎月続くものは別の経路
+
+| 用途 | 経路 |
+|---|---|
+| 精製（`RefineryFacility`），発電所の燃料（`EnergyProductionFacility`），採掘（`ObjectInfoData.UpdateMining`） | `FastAddRemoveResource(ResourceDefinition, double)` |
+| 副産物（`Facility.GenerateByproducts`） | `RowResourcesData.Value` への直接の加算 |
+| 生命維持・人口による消費（`UpdateLifeSupport`） | `RemoveResource(ResourceDefinition, double)` |
+| 輸送の積み込み・荷下ろし | `RemoveResource(ResourceDefinition, double, out TransactionRemoveResource, bool)`・`RemoveResource(CargoAll, bool)`・`AddResourcesAndModules(CargoAll, …)` |
+| 市場の売買，契約の報酬 | `AddResources(ResourceDefinition, double)`・`RemoveResource(ResourceDefinition, double)` |
+
+- `ObjectInfoData` の中から自分の `RemoveResource`・`AddResources` を呼んでいる箇所は，すべて `ResourcePriceOne` 版か `(ResourceDefinition, double)` 版だった．
+- 周回ミッションの燃料（`VirtualStorageForFuel`）は `ResourcePriceOne` 型で，`ResourcePrice` 版は通らない．
+- 輸送と市場の売買は，続くものと 1 回きりのものが同じ経路を通る．この調べ方では分けられない．
+
+### ゲーム自身の収支
+
+- `RowResourcesData` は `InTake`・`OutTake`・`Balance` を持つ．`Value` のセッターが増減を貯め，1 日ごとの `UpdateBalance` で 1 日あたりの値にする（`ObjectInfo.OnEachDayUpdateStorageAndDepositsBalance`）．
+- ゲームも埋蔵量の枯渇までの時間を `Value ÷ −Balance` で出している（`UIRowExploredResources`）．
+- `Balance` は在庫の変化をすべて数えるので，建設した日の値には建設費が入る．
+
+### プラグインでの使い方
+
+`GameAccess/OneOffPatch.cs` が上の 2 メソッドに Prefix と Postfix を付け，呼び出しの前後でその天体の在庫を見比べる．変わった量を `Telemetry/OneOffLedger.cs` に「在庫の持ち主（`ObjectInfoData`）と資源 ID」ごとに貯め，採取のとき JSON の `oneOff` に入れる．
+
+- 引数の `ResourcePrice` の中身は読まない．実際に変わった量だけを見るので，払えなかった呼び出しは数えない．
+- Prefix で `ListRowResourcesData` の getter を呼ぶ．この getter は 7 節のとおり状態を元に戻す処理を含むが，フック先のメソッド自身が直後に同じ getter を呼ぶので，動きは変わらない．
+- ゲームの状態は書き換えない．
+
+実機での確認（施設を建設して `oneOff` に建設費が出ること）は，まだしていない．
+- 台帳のキーに在庫の行（`RowResourcesData`）を使わないのは，行が作り直されることがあるため．`ReduceForSave` はセーブの前に量がゼロの行を外した一覧に差し替え，`ListRowResourcesData` の getter が次に呼ばれたときに元の一覧へ戻す．同じセッションの中では元の行がそのまま戻るが，ロード後は足りない資源の行が新しく作られる．
