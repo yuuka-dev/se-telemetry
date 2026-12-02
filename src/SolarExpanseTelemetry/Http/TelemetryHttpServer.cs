@@ -1,4 +1,5 @@
 using System;
+using System.Globalization;
 using System.Net;
 using System.Text;
 using System.Threading;
@@ -7,7 +8,7 @@ namespace SolarExpanseTelemetry.Http
 {
     /// <summary>
     /// テレメトリの JSON を返すだけのローカル HTTP サーバー．
-    /// JSON は提供元のデリゲートから文字列で受け取る．このクラスは Unity にも BepInEx にも触らないので，
+    /// JSON は提供元のデリゲートから受け取る．このクラスは Unity にも BepInEx にも触らないので，
     /// 専用スレッドで動かしてもメインスレッドと競合しない．
     /// </summary>
     internal sealed class TelemetryHttpServer : IDisposable
@@ -15,8 +16,12 @@ namespace SolarExpanseTelemetry.Http
         /// <summary>テレメトリを返すパス．</summary>
         public const string TelemetryPath = "/api/telemetry";
 
+        /// <summary>これまでのテレメトリ（履歴）を返すパス．</summary>
+        public const string HistoryPath = "/api/history";
+
         private readonly int _port;
         private readonly Func<string> _jsonProvider;
+        private readonly Func<string, long?, byte[][]> _historyProvider;
         private readonly Action<string> _logError;
 
         /// <summary>_listener と _thread を守るロック．Start / Stop と HTTP スレッドの両方から触るため．</summary>
@@ -30,7 +35,16 @@ namespace SolarExpanseTelemetry.Http
         /// <param name="port">待ち受けるポート番号．</param>
         /// <param name="jsonProvider">最新の JSON 文字列を返すデリゲート．HTTP スレッドから呼ばれる．</param>
         /// <param name="logError">エラーの通知先．HTTP スレッドから呼ばれる．省略可．</param>
-        public TelemetryHttpServer(int port, Func<string> jsonProvider, Action<string> logError = null)
+        /// <param name="historyProvider">
+        /// 履歴の JSON を返すデリゲート．HTTP スレッドから呼ばれる．省くと履歴のパスは 404 になる．
+        /// 引数は，問い合わせ側が持っているセッション ID（無ければ null）と，最後の通し番号（無ければ null）．
+        /// 戻り値は UTF-8 の断片の並びで，順につなぐと 1 つの JSON になる．
+        /// </param>
+        public TelemetryHttpServer(
+            int port,
+            Func<string> jsonProvider,
+            Action<string> logError = null,
+            Func<string, long?, byte[][]> historyProvider = null)
         {
             if (jsonProvider == null)
             {
@@ -38,6 +52,7 @@ namespace SolarExpanseTelemetry.Http
             }
             _port = port;
             _jsonProvider = jsonProvider;
+            _historyProvider = historyProvider;
             _logError = logError;
         }
 
@@ -249,6 +264,23 @@ namespace SolarExpanseTelemetry.Http
                     return;
                 }
 
+                if (request.HttpMethod == "GET" && request.Url.AbsolutePath == HistoryPath && _historyProvider != null)
+                {
+                    byte[][] parts;
+                    try
+                    {
+                        parts = _historyProvider(request.QueryString["session"], ParseSince(request.QueryString["since"]));
+                    }
+                    catch (Exception ex)
+                    {
+                        Report("履歴の取得に失敗しました: " + ex.Message);
+                        WriteJson(response, 500, "{\"error\":\"internal error\"}");
+                        return;
+                    }
+                    WriteParts(response, 200, parts);
+                    return;
+                }
+
                 WriteJson(response, 404, "{\"error\":\"not found\"}");
             }
             finally
@@ -264,13 +296,40 @@ namespace SolarExpanseTelemetry.Http
             }
         }
 
+        /// <summary>
+        /// 問い合わせの since（すでに持っている最後の通し番号）を読む．
+        /// 0 以上の整数として読めなければ，指定が無いものとして null を返す．
+        /// </summary>
+        private static long? ParseSince(string text)
+        {
+            long value;
+            if (long.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out value))
+            {
+                return value;
+            }
+            return null;
+        }
+
         private static void WriteJson(HttpListenerResponse response, int statusCode, string json)
         {
-            byte[] body = Encoding.UTF8.GetBytes(json);
+            WriteParts(response, statusCode, new[] { Encoding.UTF8.GetBytes(json) });
+        }
+
+        /// <summary>断片を順に送る．つないだ 1 つの配列は作らない（履歴は数 MB になることがある）．</summary>
+        private static void WriteParts(HttpListenerResponse response, int statusCode, byte[][] parts)
+        {
+            long length = 0;
+            foreach (byte[] part in parts)
+            {
+                length += part.Length;
+            }
             response.StatusCode = statusCode;
             response.ContentType = "application/json; charset=utf-8";
-            response.ContentLength64 = body.Length;
-            response.OutputStream.Write(body, 0, body.Length);
+            response.ContentLength64 = length;
+            foreach (byte[] part in parts)
+            {
+                response.OutputStream.Write(part, 0, part.Length);
+            }
         }
 
         private void Report(string message)

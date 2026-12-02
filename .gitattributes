@@ -10,3 +10,6 @@
 
 *.dll     binary
 *.png     binary
+
+# 同梱している外部ライブラリ．配布元のファイルと 1 バイトも変えない（改行の変換をしない）
+webui/vendor/** -text linguist-vendored

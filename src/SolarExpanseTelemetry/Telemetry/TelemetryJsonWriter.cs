@@ -135,7 +135,8 @@ namespace SolarExpanseTelemetry.Telemetry
             sb.Append(value.Value.ToString("R", CultureInfo.InvariantCulture));
         }
 
-        private static void AppendString(StringBuilder sb, string value)
+        /// <summary>文字列を JSON の文字列として出力する．null なら null を出す．</summary>
+        internal static void AppendString(StringBuilder sb, string value)
         {
             if (value == null)
             {
