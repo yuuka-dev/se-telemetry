@@ -180,6 +180,100 @@ test('量が読めなかった資源はゼロ扱いにしない', () => {
   assert.equal(row.critical, false);
 });
 
+// ---- 建設費などの一時的な出入り ----
+
+test('建設費を除いたペースで尽きるまでの月数を出す', () => {
+  // 金属が 530 減ったうち，500 は施設の建設費．続いている消費は月 30
+  const row = logic.analyze({ id: 'metal', value: 14600, prev: 15130, oneOff: -500 }, 1);
+
+  // 前月比は実際の増減のまま
+  assert.equal(row.delta, -530);
+  assert.equal(row.oneOff, -500);
+  assert.equal(row.steady, -30);
+  assertClose(row.ttl, 14600 / 30);
+  assert.equal(row.critical, false);
+});
+
+test('建設費だけで減った資源は警告しない', () => {
+  // 建設費を除かないと 100 ÷ 500 = 0.2 か月で赤くなる
+  const row = logic.analyze({ id: 'metal', value: 100, prev: 600, oneOff: -500 }, 1);
+
+  assert.equal(row.delta, -500);
+  assert.equal(row.steady, 0);
+  assert.equal(row.ttl, null);
+  assert.equal(row.critical, false);
+});
+
+test('建設で使い切っても，続く消費が無ければ枯渇扱いにしない', () => {
+  const row = logic.analyze({ id: 'metal', value: 0, prev: 500, oneOff: -500 }, 1);
+
+  assert.equal(row.steady, 0);
+  assert.equal(row.ttl, null);
+  assert.equal(row.critical, false);
+});
+
+test('払い戻しで増えて見えても，続く消費で警告する', () => {
+  // 在庫は 100 増えたが，200 は建設の取り消しの払い戻し．実際は月 100 ずつ減っている
+  const row = logic.analyze({ id: 'metal', value: 700, prev: 600, oneOff: 200 }, 1);
+
+  assert.equal(row.delta, 100);
+  assert.equal(row.oneOff, 200);
+  assert.equal(row.steady, -100);
+  assert.equal(row.ttl, 7);
+  assert.equal(row.critical, true);
+});
+
+test('一時的な出入りも 1 か月あたりに換算する', () => {
+  // 2 か月ぶんまとめて採取された．建設費 200 は期間の合計で届く
+  const row = logic.analyze({ id: 'metal', value: 80, prev: 300, oneOff: -200 }, 2);
+
+  assert.equal(row.delta, -110);
+  assert.equal(row.oneOff, -100);
+  assert.equal(row.steady, -10);
+  assert.equal(row.ttl, 8);
+});
+
+test('一時的な出入りが無い・分からないときは前月比のまま計算する', () => {
+  for (const oneOff of [0, null, undefined, 'x', NaN]) {
+    const row = logic.analyze({ id: 'water', value: 80, prev: 100, oneOff }, 1);
+    assert.equal(row.delta, -20);
+    assert.equal(row.oneOff, null);
+    assert.equal(row.steady, -20);
+    assert.equal(row.ttl, 4);
+    assert.equal(row.critical, true);
+  }
+});
+
+test('建設費を引いた残りが小数の誤差だけならゼロとみなす', () => {
+  // 0.1 + 0.2 のような誤差で，続くペースがわずかに負になり「999+ か月」と出るのを防ぐ
+  const row = logic.analyze({ id: 'metal', value: 0.1 + 0.2, prev: 500.3, oneOff: -500 }, 1);
+
+  assert.equal(row.steady, 0);
+  assert.equal(row.ttl, null);
+});
+
+test('前回値が無ければ一時的な出入りも出さない', () => {
+  const row = logic.analyze({ id: 'metal', value: 100, prev: null, oneOff: -500 }, 1);
+
+  assert.equal(row.delta, null);
+  assert.equal(row.oneOff, null);
+  assert.equal(row.steady, null);
+  assert.equal(row.ttl, null);
+});
+
+test('尽きる資源の一覧は建設費を除いたペースで決める', () => {
+  const data = payload('2051-11-18', '2051-10-18',
+    ['66', '地球', [['metal', 100, 600], ['water', 80, 100]]]);
+  data.bodies[0].stock[0].oneOff = -500;
+  data.bodies[0].stock[1].oneOff = 0;
+
+  const view = logic.buildView(data);
+
+  assert.deepEqual(Array.from(view.shortages, item => item.id), ['water']);
+  assert.equal(view.bodies[0].rows[0].critical, false);
+  assert.equal(view.bodies[0].rows[0].oneOff, -500);
+});
+
 test('名前が無ければ ID を名前にする', () => {
   assert.equal(logic.analyze({ id: 'id_resource_metal', value: 1, prev: 1 }, 1).name, 'id_resource_metal');
   assert.equal(logic.analyze({ id: 'id_resource_metal', name: '', value: 1, prev: 1 }, 1).name, 'id_resource_metal');
