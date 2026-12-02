@@ -152,7 +152,7 @@ dotnet ilspycmd -p -o decompiled -r $m "$m\Assembly-CSharp.dll"
 | メソッド（`ObjectInfoData`） | 通るもの |
 |---|---|
 | `RemoveResource(ResourcePrice)` | 施設・増築・宇宙船・打ち上げ機の建設費（プレイヤーも AI 会社も）．未払いの建造のために親天体から資源を引く処理（`UIRowFacility`・`UIRowRocket`） |
-| `AddResources(ResourcePrice)` | 建設の取り消し（`Facility.CancelBuild`・`SpacecraftConstructData.CancelBuild`）と解体（`Facility.Scrap`・`Spacecraft.Scrap`）の払い戻し．上の「親天体から引く」の受け取り側．在庫の丸ごと移し替え（`TransferResourcesTo`） |
+| `AddResources(ResourcePrice)` | 建設の取り消し（`Facility.CancelBuild`・`SpacecraftConstructData.CancelBuild`）と解体（`Facility.Scrap`・`Spacecraft.Scrap`）の払い戻し．上の「親天体から引く」の受け取り側．宇宙ステーションを撤去したときの，親天体の低軌道への在庫の移し替え（`TransferResourcesTo`．呼び出しは `UIObjectName` の 1 か所） |
 
 - `ResourcePrice` の型は `Game.UI.Windows.Elements.SpaceCraftConstructElements.ResourcePrice`．
 - `RemoveResource(ResourcePrice)` は，資源か資金が足りなければ何も引かずに `false` を返す．建設待ちの品目があると毎日呼ばれ，足りた日に 1 回で払う．
