@@ -26,3 +26,6 @@ decompiled/
 Thumbs.db
 Desktop.ini
 .DS_Store
+
+# テスト結果
+TestResults/
