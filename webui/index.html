@@ -3,9 +3,10 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <!-- 通信先はローカルのプラグインだけ．外部のスクリプト・フォント・画像は読み込まない -->
+  <!-- 通信先はローカルのプラグインだけ．外部のスクリプト・フォント・画像は読み込まない．
+       スクリプトは，このファイルの中のものと，同じフォルダーに同梱したもの（vendor/）だけを許す -->
   <meta http-equiv="Content-Security-Policy"
-        content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src http://localhost:* http://127.0.0.1:*; base-uri 'none'; form-action 'none'">
+        content="default-src 'none'; script-src 'unsafe-inline' 'self'; style-src 'unsafe-inline'; connect-src http://localhost:* http://127.0.0.1:*; base-uri 'none'; form-action 'none'">
   <title>Solar Expanse テレメトリ</title>
   <style>
     /* 色は役割ごとに 1 つ．赤（--alert）は「12 か月以内に尽きる」にだけ使う */
@@ -18,6 +19,15 @@
       --alert: #c0281b;
       --alert-wash: #fbe4e0;
       --gain: #0d6f66;
+      /* グラフの系列の色．色覚の違いがあっても隣どうしを見分けられるか，この並びで検証してある．
+         並べ替えたり足したりしない（7 つ目が要るなら，色を足さずに選べる数を絞る）．
+         赤は「12 か月以内に尽きる」の色と紛れるので，系列には使わない */
+      --series-1: #2a78d6;
+      --series-2: #eb6834;
+      --series-3: #1baf7a;
+      --series-4: #eda100;
+      --series-5: #e87ba4;
+      --series-6: #008300;
       /* 数字が読みやすい UD フォントを優先する（Windows 10 以降に標準で入っている） */
       --font: "BIZ UDPGothic", "Yu Gothic UI", "Hiragino Sans", "Noto Sans JP", Meiryo, system-ui, sans-serif;
     }
@@ -31,6 +41,13 @@
         --alert: #ff7b6c;
         --alert-wash: rgba(255, 99, 82, 0.15);
         --gain: #7fd6c2;
+        /* 同じ 6 つの色相を，暗い背景に合わせた明るさにしたもの */
+        --series-1: #3987e5;
+        --series-2: #d95926;
+        --series-3: #199e70;
+        --series-4: #c98500;
+        --series-5: #d55181;
+        --series-6: #008300;
       }
     }
 
@@ -110,48 +127,53 @@
       gap: 0.375rem 1.5rem;
     }
 
-    /* 数値の見せ方の切り替え（詳細／整数／簡易） */
-    .digits {
+    /* どれか 1 つを選ぶボタンの並び（一覧／推移，数値の見せ方，グラフで見るもの，など） */
+    .seg {
       display: flex;
       align-items: center;
       gap: 0.625rem;
     }
 
-    .digits[hidden] {
+    .seg[hidden] {
       display: none;
     }
 
-    .digits-label {
+    .seg-label {
       font-size: 0.8125rem;
       color: var(--muted);
     }
 
-    .digits-buttons {
+    .seg-buttons {
       display: inline-flex;
       border: 1px solid var(--line);
     }
 
-    .digits button {
+    .seg button {
       padding: 0.125rem 0.75rem;
       border: 0;
       background: none;
       color: var(--muted);
       font: inherit;
       font-size: 0.8125rem;
+      white-space: nowrap;
       cursor: pointer;
     }
 
-    .digits button + button {
+    .seg button + button {
       border-inline-start: 1px solid var(--line);
     }
 
-    .digits button[aria-pressed="true"] {
+    .seg button[aria-pressed="true"] {
       background: var(--text);
       color: var(--bg);
       font-weight: 700;
     }
 
-    .digits button:focus-visible {
+    .seg button:focus-visible,
+    .pick select:focus-visible,
+    .trend-export button:focus-visible,
+    .trend-table input:focus-visible,
+    .trend-values summary:focus-visible {
       position: relative;
       outline: 2px solid var(--gain);
       outline-offset: 2px;
@@ -177,7 +199,8 @@
     }
 
     /* 接続が切れているあいだ，古い内容だと分かるように薄くする */
-    .content[data-stale="true"] {
+    .content[data-stale="true"],
+    .trend[data-stale="true"] {
       opacity: 0.5;
     }
 
@@ -371,22 +394,27 @@
     }
 
     /* 前月比のうち，建設費などの 1 回きりの出入り．尽きるまでの計算からは除いている */
-    .body .one-off {
+    .one-off {
       display: block;
       font-size: 0.75rem;
+      font-weight: 400;
       color: var(--muted);
     }
 
     .body tr.alert th,
-    .body tr.alert td {
+    .body tr.alert td,
+    .trend-table tr.alert th,
+    .trend-table tr.alert td {
       background: var(--alert-wash);
     }
 
-    .body tr.alert th {
+    .body tr.alert th,
+    .trend-table tr.alert > :first-child {
       box-shadow: inset 3px 0 0 var(--alert);
     }
 
-    .body tr.alert td.ttl {
+    .body tr.alert td.ttl,
+    .trend-table tr.alert td.ttl {
       color: var(--alert);
       font-weight: 700;
     }
@@ -417,6 +445,260 @@
       .shortage li {
         grid-template-columns: 5.5rem 3rem minmax(0, 1fr);
         gap: 0 0.625rem;
+      }
+    }
+
+    /* ---- 推移（グラフと集計） ---- */
+
+    .trend {
+      margin-top: 2rem;
+    }
+
+    /* 絞り込みは 1 行にまとめて，グラフと表の上に置く．下にあるものすべてに効く */
+    .trend-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 0.625rem 1.5rem;
+    }
+
+    .pick {
+      display: flex;
+      align-items: center;
+      gap: 0.625rem;
+    }
+
+    .pick select {
+      max-inline-size: 16rem;
+      padding: 0.125rem 0.375rem;
+      border: 1px solid var(--line);
+      border-radius: 0;
+      background: var(--bg);
+      color: var(--text);
+      font: inherit;
+      font-size: 0.875rem;
+    }
+
+    .trend-export {
+      display: flex;
+      gap: 0.5rem;
+      margin-inline-start: auto;
+    }
+
+    .trend-export button {
+      padding: 0.125rem 0.75rem;
+      border: 1px solid var(--line);
+      background: none;
+      color: var(--text);
+      font: inherit;
+      font-size: 0.8125rem;
+      white-space: nowrap;
+      cursor: pointer;
+    }
+
+    .trend-export button:disabled {
+      color: var(--muted);
+      cursor: default;
+    }
+
+    .trend-note {
+      margin-top: 0.75rem;
+      color: var(--muted);
+    }
+
+    /* 凡例．系列の色は線の印で示し，名前は文字の色のままにする */
+    .legend {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.25rem 1.25rem;
+      margin-top: 1.25rem;
+      padding: 0;
+      list-style: none;
+    }
+
+    .legend li {
+      display: flex;
+      align-items: center;
+      gap: 0.5rem;
+      overflow-wrap: anywhere;
+    }
+
+    .key {
+      flex: none;
+      display: inline-block;
+      inline-size: 1rem;
+      block-size: 2px;
+      background: var(--key, var(--line));
+    }
+
+    .trend-plot {
+      position: relative;
+      margin-top: 0.5rem;
+    }
+
+    /* 高さには横軸の目盛りと，範囲を選ぶつまみも含める */
+    .trend-chart {
+      block-size: clamp(18rem, 52vh, 32rem);
+    }
+
+    /* 線の右端に添える名前．色は付けず，位置で線と結び付ける */
+    .trend-ends {
+      position: absolute;
+      inset: 0;
+      overflow: hidden;
+      pointer-events: none;
+    }
+
+    .trend-ends span {
+      position: absolute;
+      max-inline-size: 6.75rem;
+      overflow: hidden;
+      font-size: 0.8125rem;
+      line-height: 1.2;
+      white-space: nowrap;
+      text-overflow: ellipsis;
+      transform: translateY(-50%);
+    }
+
+    .trend-chart[hidden] {
+      display: none;
+    }
+
+    .trend-hint {
+      margin-top: 0.25rem;
+      font-size: 0.8125rem;
+      color: var(--muted);
+    }
+
+    /* グラフの上に出る数値．数値を先に強く，名前は後ろに */
+    .tip-date {
+      margin-bottom: 0.25rem;
+      font-size: 0.8125rem;
+      color: var(--muted);
+    }
+
+    .tip-row {
+      display: flex;
+      align-items: center;
+      gap: 0.5rem;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .tip-row b {
+      min-inline-size: 4.5rem;
+      text-align: right;
+    }
+
+    .trend-summary {
+      margin-top: 2rem;
+      padding-top: 0.625rem;
+      border-top: 2px solid var(--text);
+    }
+
+    .trend-summary h2 {
+      font-size: 1rem;
+      font-weight: 700;
+    }
+
+    .trend-summary h2 span {
+      margin-inline-start: 0.75rem;
+      font-weight: 400;
+      color: var(--muted);
+    }
+
+    /* 列が多いので，狭い画面では表だけを横にスクロールさせる（ページ全体は動かさない） */
+    .trend-scroll {
+      overflow-x: auto;
+    }
+
+    .trend-table {
+      inline-size: 100%;
+      margin-top: 0.5rem;
+      border-collapse: collapse;
+    }
+
+    .trend-table th,
+    .trend-table td {
+      padding: 0.3rem 0.5rem;
+      border-bottom: 1px solid var(--line);
+      text-align: right;
+      white-space: nowrap;
+    }
+
+    .trend-table thead th {
+      font-size: 0.8125rem;
+      font-weight: 400;
+      color: var(--muted);
+    }
+
+    .trend-table tbody th {
+      font-weight: 400;
+    }
+
+    .trend-table .name {
+      inline-size: 100%;
+      text-align: left;
+      white-space: normal;
+      overflow-wrap: anywhere;
+    }
+
+    .trend-table .name .key {
+      margin-inline-end: 0.5rem;
+      vertical-align: middle;
+    }
+
+    .trend-table .plot {
+      padding-inline-start: 0.625rem;
+      text-align: left;
+    }
+
+    .trend-table input[type="checkbox"] {
+      inline-size: 1rem;
+      block-size: 1rem;
+      margin: 0;
+      vertical-align: middle;
+      accent-color: var(--text);
+    }
+
+    .trend-table td.gain {
+      color: var(--gain);
+    }
+
+    .trend-table td.blank {
+      color: var(--muted);
+    }
+
+    /* 行ごとの小さな推移の線．縦は行ごとの最小〜最大なので，形だけを見る */
+    .spark {
+      display: block;
+      inline-size: 6rem;
+      block-size: 1.375rem;
+      margin-inline-start: auto;
+      overflow: visible;
+    }
+
+    .spark polyline {
+      fill: none;
+      stroke: var(--key, var(--muted));
+      stroke-width: 1.5;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+      vector-effect: non-scaling-stroke;
+    }
+
+    .trend-values {
+      margin-top: 1.5rem;
+    }
+
+    .trend-values summary {
+      inline-size: fit-content;
+      color: var(--muted);
+      cursor: pointer;
+    }
+
+    @media (max-width: 34rem) {
+      .trend-export {
+        margin-inline-start: 0;
       }
     }
 
@@ -459,18 +741,65 @@
     <header class="masthead">
       <h1>Solar Expanse テレメトリ</h1>
       <div class="tools">
-        <div class="digits" id="digits" hidden></div>
+        <div class="seg" id="views"></div>
+        <div class="seg" id="digits" hidden></div>
         <p class="link" id="link" data-state="connecting" role="status"></p>
       </div>
       <p class="date" id="date" hidden></p>
       <p class="period" id="period" hidden></p>
     </header>
     <p class="stale" id="stale" hidden></p>
-    <main class="content" id="content"></main>
+    <main>
+      <div class="content" id="content"></div>
+
+      <!-- 推移．グラフを作り直さずに済むよう，月ごとの描き直しの対象（content）の外に置く．文言は下のスクリプトが入れる -->
+      <section class="trend" id="trend" hidden>
+        <div id="trend-empty" hidden></div>
+        <div id="trend-main" hidden>
+          <div class="trend-bar">
+            <label class="pick">
+              <span class="seg-label" id="trend-body-label"></span>
+              <select id="trend-body"></select>
+            </label>
+            <div class="seg" id="trend-metric"></div>
+            <div class="seg" id="trend-scale"></div>
+            <div class="seg" id="trend-range"></div>
+            <div class="trend-export">
+              <button type="button" id="export-csv"></button>
+              <button type="button" id="export-json"></button>
+            </div>
+          </div>
+          <p class="trend-note" id="trend-note"></p>
+          <ul class="legend" id="trend-legend" hidden></ul>
+          <div class="trend-plot">
+            <div class="trend-chart" id="trend-chart"></div>
+            <!-- 線の右端に添える系列の名前．凡例と同じ内容なので，読み上げには出さない -->
+            <div class="trend-ends" id="trend-ends" aria-hidden="true"></div>
+          </div>
+          <p class="trend-hint" id="trend-hint" hidden></p>
+          <section class="trend-summary">
+            <h2 id="trend-summary-title"></h2>
+            <div class="trend-scroll">
+              <table class="trend-table" id="trend-table"></table>
+            </div>
+          </section>
+          <details class="trend-values" id="trend-values">
+            <summary id="trend-values-title"></summary>
+            <div class="trend-scroll">
+              <table class="trend-table" id="trend-values-table"></table>
+            </div>
+          </details>
+        </div>
+      </section>
+    </main>
     <p class="foot" id="foot"></p>
   </div>
 
   <noscript>このページの表示には JavaScript が必要です．</noscript>
+
+  <!-- 推移のグラフの描画に使う Apache ECharts（同梱．vendor/README.md）．
+       読み込めなくても，一覧・集計・保存は動く -->
+  <script src="vendor/echarts/echarts.common.min.js"></script>
 
   <script id="telemetry-logic">
     // 計算だけを置く．document / window / fetch には触らない．
@@ -652,6 +981,8 @@
           state: 'unsupported',
           schema: null,
           plugin: null,
+          // 採取の通し番号．変わったら新しい記録が増えている
+          sequence: null,
           gameDate: null,
           prevGameDate: null,
           months: null,
@@ -675,6 +1006,7 @@
           return view;
         }
 
+        view.sequence = numberOrNull(payload.sequence);
         view.gameDate = parseDate(payload.gameDate) ? payload.gameDate : null;
         view.prevGameDate = parseDate(payload.prevGameDate) ? payload.prevGameDate : null;
         view.months = monthsBetween(view.prevGameDate, view.gameDate);
@@ -818,18 +1150,593 @@
         }
       }
 
+      /** yyyy-MM-dd を，その言語の「年と月」の書き方に直す（日は出さない）．読めなければ null． */
+      function formatYearMonth(text, locale) {
+        var date = parseDate(text);
+        if (!date) {
+          return null;
+        }
+        var value = new Date(Date.UTC(date.year, date.month - 1, date.day));
+        var options = { year: 'numeric', month: 'long', timeZone: 'UTC' };
+        try {
+          return new Intl.DateTimeFormat(locale, options).format(value);
+        } catch (error) {
+          return new Intl.DateTimeFormat(undefined, options).format(value);
+        }
+      }
+
+      // ---- 履歴（/api/history）と，そこから作る推移の系列 ----
+
+      /** このページが読める履歴の応答の形の版（docs/telemetry-api.md の「履歴」）． */
+      var SUPPORTED_HISTORY_SCHEMA = 1;
+
+      /**
+       * 推移で見られるもの．
+       * stock は在庫，flow は建設費などを除いた 1 か月あたりの増減，population は人口，power は電力．
+       */
+      var METRICS = ['stock', 'flow', 'population', 'power'];
+
+      /** 電力の系列．JSON の power の中の名前と同じ． */
+      var POWER_KEYS = ['production', 'consumption', 'stored', 'capacity'];
+
+      /** 尽きる見込みの日付を出すのは，この月数まで．それより先は当てにならないので出さない． */
+      var PROJECTION_LIMIT_MONTHS = 1200;
+
+      /** 保存していた値などを指標の名前に直す．知らない値は stock にする． */
+      function normalizeMetric(metric) {
+        return METRICS.indexOf(metric) >= 0 ? metric : METRICS[0];
+      }
+
+      function isRecord(value) {
+        return !!value && typeof value === 'object' && !Array.isArray(value);
+      }
+
+      function bodiesOf(raw) {
+        return Array.isArray(raw.bodies) ? raw.bodies.filter(isRecord) : [];
+      }
+
+      function stockOf(body) {
+        return Array.isArray(body.stock) ? body.stock.filter(isRecord) : [];
+      }
+
+      function findBody(raw, bodyId) {
+        var bodies = bodiesOf(raw);
+        for (var i = 0; i < bodies.length; i++) {
+          if (bodies[i].id === bodyId) {
+            return bodies[i];
+          }
+        }
+        return null;
+      }
+
+      /** まだ何も受け取っていない履歴． */
+      function emptyHistory() {
+        return { session: null, samples: [] };
+      }
+
+      /** 履歴の 1 件（その月の /api/telemetry の応答）を確かめる．推移に使えなければ null． */
+      function readSample(raw) {
+        if (!isRecord(raw) || raw.schema !== SUPPORTED_SCHEMA || raw.status !== 'ok' || !isNumber(raw.sequence)) {
+          return null;
+        }
+        var date = parseDate(raw.gameDate);
+        if (!date) {
+          // 日付が無いと，横軸のどこにも置けない
+          return null;
+        }
+        return { sequence: raw.sequence, gameDate: raw.gameDate, day: toDayNumber(date), raw: raw };
+      }
+
+      /**
+       * /api/history の応答を取り込んだ履歴を返す．元の履歴は書き換えない．
+       * - セッションが同じなら，新しい記録を末尾に足す．増えなければ元の履歴をそのまま返す．
+       * - セッションが違えば（セーブのロード，ゲームの起動し直し），手元の記録を捨てて置き換える．
+       * - 読めない形式の応答なら null．
+       */
+      function mergeHistory(history, payload) {
+        if (!isRecord(payload) || payload.schema !== SUPPORTED_HISTORY_SCHEMA) {
+          return null;
+        }
+        var session = textOrNull(payload.session);
+        if (session === null || !Array.isArray(payload.samples)) {
+          return null;
+        }
+        var continued = isRecord(history) && history.session === session;
+        var samples = continued ? history.samples.slice() : [];
+        var before = samples.length;
+        var last = before > 0 ? samples[before - 1] : null;
+        payload.samples.forEach(function (raw) {
+          var sample = readSample(raw);
+          // 番号や日付が戻っているものを足すと，横軸の並びが壊れる
+          if (sample === null || (last !== null && (sample.sequence <= last.sequence || sample.day < last.day))) {
+            return;
+          }
+          samples.push(sample);
+          last = sample;
+        });
+
+        // プラグインと同じ件数までにする（ページを開いたままでも，際限なく増えない）
+        var capacity = isNumber(payload.capacity) && payload.capacity >= 1 ? Math.floor(payload.capacity) : null;
+        var trimmed = capacity !== null && samples.length > capacity;
+        if (trimmed) {
+          samples = samples.slice(samples.length - capacity);
+        }
+        if (continued && !trimmed && samples.length === before) {
+          return history;
+        }
+        return { session: session, samples: samples };
+      }
+
+      /** 履歴の初めと終わりの日付，件数，最後の通し番号． */
+      function historyRange(history) {
+        var samples = history.samples;
+        if (samples.length === 0) {
+          return { from: null, to: null, count: 0, last: null };
+        }
+        var last = samples[samples.length - 1];
+        return { from: samples[0].gameDate, to: last.gameDate, count: samples.length, last: last.sequence };
+      }
+
+      /**
+       * 履歴に出てくる天体と，その資源の一覧（選択肢に使う）．
+       * 並びは出てきた順．名前は最後に見たもの（途中でゲームの表示言語を変えた場合に備える）．
+       */
+      function listBodies(history) {
+        var bodies = [];
+        var byId = Object.create(null);
+        history.samples.forEach(function (sample) {
+          bodiesOf(sample.raw).forEach(function (body) {
+            var id = textOrNull(body.id);
+            if (id === null) {
+              return;
+            }
+            var entry = byId[id];
+            if (!entry) {
+              entry = byId[id] = { body: { id: id, name: id, type: null, resources: [] }, resources: Object.create(null) };
+              bodies.push(entry.body);
+            }
+            entry.body.name = textOrNull(body.name) || id;
+            entry.body.type = textOrNull(body.type);
+            stockOf(body).forEach(function (resource) {
+              var resourceId = textOrNull(resource.id);
+              if (resourceId === null) {
+                return;
+              }
+              var known = entry.resources[resourceId];
+              if (!known) {
+                known = entry.resources[resourceId] = { id: resourceId, name: resourceId };
+                entry.body.resources.push(known);
+              }
+              known.name = textOrNull(resource.name) || resourceId;
+            });
+          });
+        });
+        return bodies;
+      }
+
+      /**
+       * 天体 1 つの推移を，横軸（days / dates）と系列ごとの値の並びにする．
+       * - stock: 資源ごとの在庫．記録に無い資源はゼロ（量がゼロの資源は記録に出ない決まり）．
+       *   series[i].oneOffs に，その月までの 1 か月の建設費などの出入りを入れる（集計で使う）．
+       * - flow: 資源ごとの，建設費などを除いた 1 か月あたりの増減．
+       * - population / power: 天体の人口・電力．系列の名前は表示側で付ける（name は null）．
+       * 値が無い月（読めなかった，天体がまだ無い，前回値が無い）は null．
+       */
+      function buildSeries(history, bodyId, metric) {
+        metric = normalizeMetric(metric);
+        var model = { metric: metric, days: [], dates: [], series: [] };
+        var samples = history.samples;
+
+        var known = null;
+        listBodies(history).forEach(function (body) {
+          if (body.id === bodyId) {
+            known = body;
+          }
+        });
+        if (known !== null) {
+          if (metric === 'population') {
+            model.series.push({ id: 'population', name: null, values: [] });
+          } else if (metric === 'power') {
+            POWER_KEYS.forEach(function (key) {
+              model.series.push({ id: key, name: null, values: [] });
+            });
+          } else {
+            known.resources.forEach(function (resource) {
+              var series = { id: resource.id, name: resource.name, values: [] };
+              if (metric === 'stock') {
+                series.oneOffs = [];
+              }
+              model.series.push(series);
+            });
+          }
+        }
+
+        samples.forEach(function (sample) {
+          model.days.push(sample.day);
+          model.dates.push(sample.gameDate);
+          var body = findBody(sample.raw, bodyId);
+          var present = Object.create(null);
+          var months = null;
+          if (body !== null && (metric === 'stock' || metric === 'flow')) {
+            stockOf(body).forEach(function (resource) {
+              if (typeof resource.id === 'string') {
+                present[resource.id] = resource;
+              }
+            });
+            months = monthsBetween(sample.raw.prevGameDate, sample.raw.gameDate);
+          }
+          var power = body !== null && isRecord(body.power) ? body.power : {};
+
+          model.series.forEach(function (series) {
+            var value = null;
+            if (body !== null) {
+              var resource = present[series.id];
+              if (metric === 'population') {
+                value = numberOrNull(body.population);
+              } else if (metric === 'power') {
+                value = numberOrNull(power[series.id]);
+              } else if (metric === 'stock') {
+                value = resource ? numberOrNull(resource.value) : 0;
+              } else if (months !== null) {
+                value = resource ? analyze(resource, months).steady : 0;
+              }
+            }
+            series.values.push(value);
+            if (series.oneOffs) {
+              series.oneOffs.push(body !== null && resource ? numberOrNull(resource.oneOff) : null);
+            }
+          });
+        });
+        return model;
+      }
+
+      function pad(value, width) {
+        var text = String(value);
+        while (text.length < width) {
+          text = '0' + text;
+        }
+        return text;
+      }
+
+      /**
+       * 日付を月数ぶん先へ進める．ゲームと同じ暦の月で進め，端数はその月の日数で按分する．
+       * 読めない入力，負の月数，遠すぎる先（PROJECTION_LIMIT_MONTHS より先）は null．
+       */
+      function shiftMonths(dateText, months) {
+        var date = parseDate(dateText);
+        if (!date || !isNumber(months) || months < 0 || months > PROJECTION_LIMIT_MONTHS) {
+          return null;
+        }
+        var whole = Math.floor(months);
+        for (var i = 0; i < whole; i++) {
+          date = nextMonth(date);
+        }
+        var from = toDayNumber(date);
+        var day = from + Math.round((months - whole) * (toDayNumber(nextMonth(date)) - from));
+        var result = new Date(day * DAY_MS);
+        return pad(result.getUTCFullYear(), 4) + '-' + pad(result.getUTCMonth() + 1, 2) + '-' + pad(result.getUTCDate(), 2);
+      }
+
+      /**
+       * 推移の系列（buildSeries の結果）を，日付の範囲で集計する．範囲は両端を含む．
+       * 行ごとに，範囲の初めと終わりの値，最小と最大，1 か月あたりの平均の増減を出す．
+       * 在庫（stock）のときは，建設費などを除いた平均のペースで，尽きるまでの月数と見込みの日付も出す．
+       */
+      function summarize(model, fromDay, toDay) {
+        var summary = { from: null, to: null, months: null, rows: [] };
+        var start = -1;
+        var end = -1;
+        model.days.forEach(function (day, index) {
+          if (day >= fromDay && day <= toDay) {
+            if (start < 0) {
+              start = index;
+            }
+            end = index;
+          }
+        });
+        if (start >= 0) {
+          summary.from = model.dates[start];
+          summary.to = model.dates[end];
+          summary.months = monthsBetween(summary.from, summary.to);
+        }
+
+        model.series.forEach(function (series) {
+          var row = {
+            id: series.id,
+            name: series.name,
+            first: null,
+            last: null,
+            min: null,
+            max: null,
+            // 範囲の初めから終わりまでの，1 か月あたりの平均の増減（実際の増減）
+            perMonth: null,
+            // そのうち建設費などの一時的な出入り．無ければ null
+            oneOffPerMonth: null,
+            // 続くペース．平均の増減から一時的な出入りを除いたもの
+            steadyPerMonth: null,
+            ttl: null,
+            critical: false,
+            // 続くペースのままなら尽きる日付の見込み（yyyy-MM-dd）
+            emptyOn: null,
+          };
+          var first = -1;
+          var last = -1;
+          for (var i = start; i >= 0 && i <= end; i++) {
+            var value = series.values[i];
+            if (value === null) {
+              continue;
+            }
+            if (first < 0) {
+              first = i;
+            }
+            last = i;
+            row.min = row.min === null ? value : Math.min(row.min, value);
+            row.max = row.max === null ? value : Math.max(row.max, value);
+          }
+          if (first >= 0) {
+            row.first = series.values[first];
+            row.last = series.values[last];
+
+            // 一時的な出入りは「その月までの 1 か月ぶん」なので，範囲の初めの月のぶんは入れない
+            var oneOff = null;
+            if (series.oneOffs) {
+              for (var j = first + 1; j <= last; j++) {
+                if (series.oneOffs[j] !== null) {
+                  oneOff = (oneOff === null ? 0 : oneOff) + series.oneOffs[j];
+                }
+              }
+            }
+            var months = monthsBetween(model.dates[first], model.dates[last]);
+            // 「初めの値が前回値，終わりの値が現在値」の 1 行として，一覧と同じ計算に通す
+            var result = analyze({ id: series.id, value: row.last, prev: row.first, oneOff: oneOff }, months);
+            row.perMonth = result.delta;
+            row.oneOffPerMonth = result.oneOff;
+            row.steadyPerMonth = result.steady;
+            if (model.metric === 'stock') {
+              row.ttl = result.ttl;
+              row.critical = result.critical;
+              row.emptyOn = result.ttl !== null && result.ttl > 0 ? shiftMonths(model.dates[last], result.ttl) : null;
+            }
+          }
+          summary.rows.push(row);
+        });
+        return summary;
+      }
+
+      /**
+       * 表の行に添える小さな推移の線．SVG の polyline の points にする文字列を返す．
+       * 横は日付の範囲（fromDay〜toDay），縦は範囲の中の最小〜最大を，幅 width・高さ height に収める．
+       * 点が 2 つに満たなければ null．
+       */
+      function sparkPoints(values, days, fromDay, toDay, width, height) {
+        if (!(toDay > fromDay)) {
+          return null;
+        }
+        var points = [];
+        var min = Infinity;
+        var max = -Infinity;
+        for (var i = 0; i < days.length; i++) {
+          var value = values[i];
+          if (days[i] < fromDay || days[i] > toDay || value === null || value === undefined) {
+            continue;
+          }
+          points.push([days[i], value]);
+          min = Math.min(min, value);
+          max = Math.max(max, value);
+        }
+        if (points.length < 2) {
+          return null;
+        }
+        var span = max - min;
+        function round(value) {
+          return Math.round(value * 100) / 100;
+        }
+        return points.map(function (point) {
+          var x = (point[0] - fromDay) / (toDay - fromDay) * width;
+          // 変化が無いときは真ん中に水平線を引く
+          var y = span === 0 ? height / 2 : (max - point[1]) / span * height;
+          return round(x) + ',' + round(y);
+        }).join(' ');
+      }
+
+      /** 系列どうしの大きさがこの倍率以上違ったら，通常の目盛りでは小さいほうが 0 に張り付いて読めない． */
+      var LOG_SCALE_RATIO = 50;
+
+      /**
+       * 目盛りを「自動」にしたときに，通常（linear）と対数（log）のどちらにするか．
+       * 範囲の中での各系列の最大の大きさを比べ，LOG_SCALE_RATIO 倍以上の開きがあれば対数にする．
+       * seriesList は buildSeries の series の要素の並び．
+       */
+      function autoScale(seriesList, days, fromDay, toDay) {
+        var low = Infinity;
+        var high = 0;
+        seriesList.forEach(function (series) {
+          var peak = 0;
+          series.values.forEach(function (value, index) {
+            if (value !== null && days[index] >= fromDay && days[index] <= toDay) {
+              peak = Math.max(peak, Math.abs(value));
+            }
+          });
+          // ずっとゼロの系列は，どちらの目盛りでも変わらないので比べない
+          if (peak > 0) {
+            low = Math.min(low, peak);
+            high = Math.max(high, peak);
+          }
+        });
+        return high > 0 && high / low >= LOG_SCALE_RATIO ? 'log' : 'linear';
+      }
+
+      // ---- グラフに出す系列の選択 ----
+      // 選択は「色の枠」の並びで持つ（slots[i] が i 番目の色を使う系列の ID．空きは null）．
+      // 系列を外しても残りの枠は動かさないので，色は系列について回る．
+
+      /** 系列を足す／外す．足すときは空いている枠に入れる．枠が max で埋まっていたら何もしない． */
+      function toggleSlot(slots, id, max) {
+        var next = slots.slice();
+        var at = next.indexOf(id);
+        if (at >= 0) {
+          next[at] = null;
+          return next;
+        }
+        var free = next.indexOf(null);
+        if (free >= 0) {
+          next[free] = id;
+        } else if (next.length < max) {
+          next.push(id);
+        }
+        return next;
+      }
+
+      /** 最初に選んでおく系列．警告のある行（12 か月以内に尽きる）を先に，残りは並びの順に，max 個まで． */
+      function defaultSlots(rows, max) {
+        var picked = [];
+        [true, false].forEach(function (critical) {
+          rows.forEach(function (row) {
+            if (picked.length < max && !!row.critical === critical) {
+              picked.push(row.id);
+            }
+          });
+        });
+        return picked;
+      }
+
+      /** 記録に無い系列を枠から外す．枠の位置は変えない． */
+      function keepSlots(slots, ids) {
+        return slots.map(function (id) {
+          return id !== null && ids.indexOf(id) >= 0 ? id : null;
+        });
+      }
+
+      // ---- エクスポート ----
+
+      /** CSV の列．名前は JSON の項目に合わせてある（docs/telemetry-api.md）． */
+      var CSV_COLUMNS = [
+        'gameDate', 'sequence', 'monthTick', 'bodyId', 'body', 'bodyType',
+        'category', 'itemId', 'item', 'value', 'prev', 'oneOff', 'months', 'deltaPerMonth', 'steadyPerMonth',
+      ];
+
+      /**
+       * CSV の文字のセル．
+       * 表計算ソフトは = + - @ で始まるセルを式として実行するので，ゲームやほかの MOD が付けた名前が
+       * そう始まっていたら，先頭に ' を足して文字として読ませる．
+       */
+      function csvText(value) {
+        if (value === null || value === undefined) {
+          return '';
+        }
+        var text = String(value);
+        if (/^[=+\-@\t\r]/.test(text)) {
+          text = "'" + text;
+        }
+        if (/[",\r\n]/.test(text)) {
+          text = '"' + text.replace(/"/g, '""') + '"';
+        }
+        return text;
+      }
+
+      function csvNumber(value) {
+        return isNumber(value) ? String(value) : '';
+      }
+
+      /**
+       * 履歴を CSV にする．1 行が「ある月の，ある天体の，1 項目」（縦持ち）．
+       * category は stock（在庫）/ population（人口）/ power（電力）．
+       * prev より右の列は在庫の行にだけ入る．months は前回の記録からの月数，
+       * deltaPerMonth は 1 か月あたりの増減，steadyPerMonth はそこから建設費などを除いたもの．
+       */
+      function toCsv(history) {
+        var lines = [CSV_COLUMNS.join(',')];
+        history.samples.forEach(function (sample) {
+          var raw = sample.raw;
+          var months = monthsBetween(raw.prevGameDate, raw.gameDate);
+          bodiesOf(raw).forEach(function (body) {
+            var lead = [
+              csvText(sample.gameDate),
+              csvNumber(sample.sequence),
+              raw.monthTick === true ? 'true' : 'false',
+              csvText(textOrNull(body.id)),
+              csvText(textOrNull(body.name)),
+              csvText(textOrNull(body.type)),
+            ];
+            function push(category, itemId, item, value, rest) {
+              lines.push(lead.concat([category, csvText(itemId), csvText(item), csvNumber(value)], rest).join(','));
+            }
+            var blank = ['', '', '', '', ''];
+
+            var population = numberOrNull(body.population);
+            if (population !== null) {
+              push('population', 'population', null, population, blank);
+            }
+            var power = isRecord(body.power) ? body.power : {};
+            POWER_KEYS.forEach(function (key) {
+              var value = numberOrNull(power[key]);
+              if (value !== null) {
+                push('power', key, null, value, blank);
+              }
+            });
+            stockOf(body).forEach(function (resource) {
+              var row = analyze(resource, months);
+              push('stock', textOrNull(resource.id), textOrNull(resource.name), row.value, [
+                csvNumber(resource.prev),
+                csvNumber(resource.oneOff),
+                csvNumber(months),
+                csvNumber(row.delta),
+                csvNumber(row.steady),
+              ]);
+            });
+          });
+        });
+        return lines.join('\r\n') + '\r\n';
+      }
+
+      /** 履歴を JSON にする．samples は受け取った記録（/api/telemetry の応答）そのまま． */
+      function toExportJson(history) {
+        return JSON.stringify({
+          format: 'se-telemetry-history',
+          schema: SUPPORTED_HISTORY_SCHEMA,
+          session: history.session,
+          samples: history.samples.map(function (sample) {
+            return sample.raw;
+          }),
+        });
+      }
+
+      /** 書き出すファイルの名前．記録の範囲（ゲーム内日付）を入れる． */
+      function exportName(history, extension) {
+        var range = historyRange(history);
+        return 'se-telemetry' + (range.count > 0 ? '_' + range.from + '_' + range.to : '') + '.' + extension;
+      }
+
       return {
         SUPPORTED_SCHEMA: SUPPORTED_SCHEMA,
         TTL_ALERT_MONTHS: TTL_ALERT_MONTHS,
         NUMBER_MODES: NUMBER_MODES,
+        METRICS: METRICS,
         normalizeMode: normalizeMode,
+        normalizeMetric: normalizeMetric,
         monthsBetween: monthsBetween,
+        shiftMonths: shiftMonths,
         analyze: analyze,
         buildView: buildView,
+        emptyHistory: emptyHistory,
+        mergeHistory: mergeHistory,
+        historyRange: historyRange,
+        listBodies: listBodies,
+        buildSeries: buildSeries,
+        summarize: summarize,
+        sparkPoints: sparkPoints,
+        autoScale: autoScale,
+        toggleSlot: toggleSlot,
+        defaultSlots: defaultSlots,
+        keepSlots: keepSlots,
+        toCsv: toCsv,
+        toExportJson: toExportJson,
+        exportName: exportName,
         formatAmount: formatAmount,
         formatDelta: formatDelta,
         formatTtl: formatTtl,
         formatDate: formatDate,
+        formatYearMonth: formatYearMonth,
       };
     })();
   </script>
@@ -882,6 +1789,72 @@
           compact: 'ゲームの画面と同じ表記（例: 15.1K）',
         },
         noStock: '在庫はありません．',
+        viewLabel: '表示',
+        views: { table: '一覧', trend: '推移' },
+        viewHints: {
+          table: '天体ごとの在庫と，尽きるまでの月数',
+          trend: '月ごとの記録のグラフと集計',
+        },
+        trendBody: '天体',
+        metricLabel: '見るもの',
+        metrics: { stock: '在庫', flow: '増減', population: '人口', power: '電力' },
+        metricHints: {
+          stock: '資源の残量',
+          flow: '1 か月あたりの増減（建設費などの 1 回きりの出入りを除く）',
+          population: '人口',
+          power: '発電・消費・蓄電',
+        },
+        scaleLabel: '目盛り',
+        scales: { auto: '自動', linear: '通常', log: '対数' },
+        scaleHints: {
+          auto: '桁が大きく違う系列を並べたときだけ，対数の目盛りにします',
+          linear: '等間隔の目盛り',
+          log: '10 倍ごとに等間隔の目盛り．桁の違う資源を並べて見られます',
+        },
+        rangeLabel: '範囲',
+        ranges: { 1: '1 年', 5: '5 年', 10: '10 年', all: 'すべて' },
+        rangeHints: {
+          1: '最新の記録から 1 年前まで',
+          5: '最新の記録から 5 年前まで',
+          10: '最新の記録から 10 年前まで',
+          all: '記録のすべて．グラフの下のつまみでも範囲を変えられます',
+        },
+        exportCsv: 'CSV を保存',
+        exportJson: 'JSON を保存',
+        exportHint: '記録しているすべての天体・すべての月を書き出します．',
+        trendRecords: '{0} から {1} までの {2} 件の記録．',
+        trendRecordsOne: '{0} の 1 件の記録．ゲーム内で 1 か月進むと線になります．',
+        trendVolatile: '記録はゲームを起動しているあいだだけ残り，セーブをロードすると最初からになります．',
+        trendNoneTitle: 'まだ記録がありません',
+        trendNoneBody: 'ゲーム内で 1 か月進むごとに，記録が 1 件ずつ増えます．',
+        trendUnsupportedTitle: 'このプラグインは推移の記録に対応していません',
+        trendUnsupportedBody: 'プラグインを新しいものに入れ替えて，ゲームを起動し直してください．',
+        noChart: 'グラフの部品を読み込めませんでした．index.html と同じフォルダーに vendor フォルダーごと置いてください．集計と保存は使えます．',
+        pickHint: '下の表で，グラフに出す資源を選べます（{0} つまで）．',
+        pickNone: '下の表で，グラフに出す資源を選んでください．',
+        pickFull: 'グラフに出せるのは {0} つまでです．ほかの資源を外すと選べます．',
+        pickLabel: '{0} をグラフに出す',
+        flowHint: '増減は，建設費などの 1 回きりの出入りを除いた，1 か月あたりの量です．',
+        logHint: '対数の目盛りでは，0 以下の値は表示されません．',
+        autoLogHint: '系列どうしの桁が大きく違うので，対数の目盛りにしています．',
+        summaryTitle: '表示中の範囲の集計',
+        summaryRange: '{0} から {1} まで',
+        summaryMonths: '（{0} か月）',
+        colPlot: 'グラフ',
+        colItem: '項目',
+        colTrend: '推移',
+        colFirst: '範囲の初め',
+        colLast: '範囲の終わり',
+        colPerMonth: '月あたり',
+        colEmpty: '尽きる見込み',
+        colMin: '最小',
+        colMax: '最大',
+        ttlAfter: 'あと {0}',
+        emptyAround: '{0}ごろ',
+        emptyBasis: '範囲の中の平均のペース（建設費などを除いて月あたり {0}）が続いた場合の見込みです．',
+        valuesTitle: '数値の表',
+        colDate: '日付',
+        capacity: '蓄電容量',
         connectingTitle: 'ゲームに接続しています',
         offlineTitle: 'ゲームに接続できません',
         offlineSteps: [
@@ -929,10 +1902,32 @@
         return DEFAULT_PORT;
       }
 
-      var endpoint = 'http://localhost:' + readPort() + '/api/telemetry';
+      var origin = 'http://localhost:' + readPort();
+      var endpoint = origin + '/api/telemetry';
+      var historyEndpoint = origin + '/api/history';
+
+      // 履歴は数 MB になることがあるので，最新のテレメトリより長く待つ
+      var HISTORY_TIMEOUT_MS = 10000;
+      var DAY_MS = 86400000;
+
+      /** グラフに同時に出せる系列の数．CSS の --series-1〜6 と同じ数にする． */
+      var MAX_SERIES = 6;
+      /** 最初に選んでおく資源の数．4 つまでなら，線の端に名前も添えられる． */
+      var DEFAULT_SERIES = 4;
+      /** 線の端に名前を添えるのは，系列がこの数まで（多いと名前どうしが重なる）． */
+      var END_LABEL_LIMIT = 4;
+      /** 線の端の名前どうしが，縦にこれより近いときは添えない（px）． */
+      var END_LABEL_GAP = 18;
+      /** 線の端の名前のために空けておく，グラフの右の余白（px）． */
+      var END_LABEL_ROOM = 128;
+      /** 記録がこの件数より多いときは，線の上の点の印を出さない． */
+      var SYMBOL_LIMIT = 36;
+      var RANGE_PRESETS = ['1', '5', '10', 'all'];
+      var SCALES = ['auto', 'linear', 'log'];
 
       // 選んだ見せ方はブラウザに覚えさせる．保存できない環境でも，その場の切り替えは効く
       var STORAGE_KEY = 'se-telemetry.numberMode';
+      var TREND_KEY = 'se-telemetry.trend';
 
       function loadMode() {
         try {
@@ -950,9 +1945,63 @@
         }
       }
 
-      var numberMode = logic.normalizeMode(loadMode());
-      var modeButtons = [];
+      /**
+       * 推移の画面で選んだもの．
+       * view は table（一覧）/ trend（推移），range.preset は RANGE_PRESETS のどれか
+       * （グラフのつまみで範囲を選んだときは null になり，from / to に日付の番号が入る），
+       * slots は天体 ID ごとの「グラフに出す資源」（TelemetryLogic.toggleSlot の並び）．
+       */
+      function loadTrend() {
+        var saved = null;
+        try {
+          saved = JSON.parse(window.localStorage.getItem(TREND_KEY));
+        } catch (error) {
+          saved = null;
+        }
+        if (!saved || typeof saved !== 'object' || Array.isArray(saved)) {
+          saved = {};
+        }
+        // 天体 ID をそのままキーにするので，Object の既定のメンバーと紛れない入れ物にする
+        var slots = Object.create(null);
+        if (saved.slots && typeof saved.slots === 'object' && !Array.isArray(saved.slots)) {
+          Object.keys(saved.slots).forEach(function (bodyId) {
+            if (Array.isArray(saved.slots[bodyId])) {
+              slots[bodyId] = saved.slots[bodyId].slice(0, MAX_SERIES).map(function (id) {
+                return typeof id === 'string' ? id : null;
+              });
+            }
+          });
+        }
+        return {
+          view: saved.view === 'trend' ? 'trend' : 'table',
+          body: typeof saved.body === 'string' ? saved.body : null,
+          metric: logic.normalizeMetric(saved.metric),
+          scale: SCALES.indexOf(saved.scale) >= 0 ? saved.scale : SCALES[0],
+          range: { preset: RANGE_PRESETS.indexOf(saved.preset) >= 0 ? saved.preset : 'all', from: null, to: null },
+          slots: slots,
+        };
+      }
 
+      function saveTrend() {
+        try {
+          window.localStorage.setItem(TREND_KEY, JSON.stringify({
+            view: trend.view,
+            body: trend.body,
+            metric: trend.metric,
+            scale: trend.scale,
+            // つまみで選んだ範囲は覚えない（次に開いたときは，最後に選んだボタンの範囲から）
+            preset: trend.range.preset,
+            slots: trend.slots,
+          }));
+        } catch (error) {
+          // 保存できなくても表示は切り替わっている
+        }
+      }
+
+      var numberMode = logic.normalizeMode(loadMode());
+      var trend = loadTrend();
+
+      var viewsNode = document.getElementById('views');
       var digitsNode = document.getElementById('digits');
       var linkNode = document.getElementById('link');
       var dateNode = document.getElementById('date');
@@ -960,12 +2009,36 @@
       var staleNode = document.getElementById('stale');
       var contentNode = document.getElementById('content');
       var footNode = document.getElementById('foot');
+      var trendNode = document.getElementById('trend');
+      var trendEmptyNode = document.getElementById('trend-empty');
+      var trendMainNode = document.getElementById('trend-main');
+      var bodySelect = document.getElementById('trend-body');
+      var scaleNode = document.getElementById('trend-scale');
+      var exportCsvNode = document.getElementById('export-csv');
+      var exportJsonNode = document.getElementById('export-json');
+      var trendNoteNode = document.getElementById('trend-note');
+      var legendNode = document.getElementById('trend-legend');
+      var chartNode = document.getElementById('trend-chart');
+      var endsNode = document.getElementById('trend-ends');
+      var hintNode = document.getElementById('trend-hint');
+      var summaryTitleNode = document.getElementById('trend-summary-title');
+      var tableNode = document.getElementById('trend-table');
+      var valuesNode = document.getElementById('trend-values');
+      var valuesTableNode = document.getElementById('trend-values-table');
 
       // connecting（最初の応答待ち）/ online / offline
       var link = 'connecting';
       var lastRaw = null;
       var view = null;
       var busy = false;
+
+      // これまでの記録（/api/history を貯めたもの）．window.history と紛れない名前にしている
+      var past = logic.emptyHistory();
+      // idle（まだ取っていない）/ ready / unsupported（プラグインが古く，履歴を配っていない）
+      var pastState = 'idle';
+      var pastBusy = false;
+      // 最新のテレメトリが変わったら true にする．次の機会に記録の続きを取りに行く
+      var pastStale = true;
 
       function el(tag, className, text) {
         var node = document.createElement(tag);
@@ -1188,6 +2261,26 @@
         return fill(TEXT.periodScaled, prevDate, months);
       }
 
+      /** 最新のテレメトリを表示できないとき，その理由の案内を返す．表示できるなら null． */
+      function noticeForState() {
+        if (view !== null && view.state === 'ok') {
+          return null;
+        }
+        if (link === 'offline') {
+          return renderNotice(TEXT.offlineTitle, null, TEXT.offlineSteps);
+        }
+        if (view === null) {
+          return renderNotice(TEXT.connectingTitle, null, null);
+        }
+        if (view.state === 'waiting') {
+          return renderNotice(TEXT.waitingTitle, TEXT.waitingBody, null);
+        }
+        if (view.state === 'empty') {
+          return renderNotice(TEXT.emptyTitle, TEXT.emptyBody, null);
+        }
+        return renderNotice(TEXT.unsupportedTitle, TEXT.unsupportedBody, null);
+      }
+
       function render() {
         linkNode.dataset.state = link;
         linkNode.textContent = link === 'online' ? TEXT.linkOnline
@@ -1198,12 +2291,26 @@
           : fill(TEXT.foot, endpoint);
 
         var hasData = view !== null && view.state === 'ok';
-        var stale = link === 'offline' && hasData;
-        digitsNode.hidden = !hasData;
+        var showTrend = trend.view === 'trend';
+        var hasPast = past.samples.length > 0;
+        // 推移は，接続が切れていても手元の記録を見せる
+        var stale = link === 'offline' && (showTrend ? hasPast : hasData);
+        digitsNode.hidden = !(showTrend ? hasPast : hasData);
         setText(staleNode, stale ? TEXT.stale : null);
         contentNode.dataset.stale = stale ? 'true' : 'false';
+        trendNode.dataset.stale = stale ? 'true' : 'false';
         setText(dateNode, hasData ? logic.formatDate(view.gameDate, LOCALE) : null);
-        setText(periodNode, hasData ? periodText(view) : null);
+        // 前月比の説明は一覧のためのもの
+        setText(periodNode, hasData && !showTrend ? periodText(view) : null);
+
+        contentNode.hidden = showTrend;
+        trendNode.hidden = !showTrend;
+        if (showTrend) {
+          // 一覧は見えていないので作らない
+          contentNode.replaceChildren();
+          renderTrend();
+          return;
+        }
 
         var parts = [];
         if (hasData) {
@@ -1217,25 +2324,51 @@
             bodies.appendChild(renderBody(body));
           });
           parts.push(bodies);
-        } else if (link === 'offline') {
-          parts.push(renderNotice(TEXT.offlineTitle, null, TEXT.offlineSteps));
-        } else if (view === null) {
-          parts.push(renderNotice(TEXT.connectingTitle, null, null));
-        } else if (view.state === 'waiting') {
-          parts.push(renderNotice(TEXT.waitingTitle, TEXT.waitingBody, null));
-        } else if (view.state === 'empty') {
-          parts.push(renderNotice(TEXT.emptyTitle, TEXT.emptyBody, null));
         } else {
-          parts.push(renderNotice(TEXT.unsupportedTitle, TEXT.unsupportedBody, null));
+          parts.push(noticeForState());
         }
         contentNode.replaceChildren.apply(contentNode, parts);
       }
 
-      // ---- 数値の見せ方の切り替え ----
+      // ---- 切り替えのボタン ----
 
-      function markMode() {
-        modeButtons.forEach(function (entry) {
-          entry.node.setAttribute('aria-pressed', entry.mode === numberMode ? 'true' : 'false');
+      /**
+       * どれか 1 つを選ぶボタンの並びを node の中に作る．options は { value, text, hint } の並び．
+       * 返り値の関数に値を渡すと，その値のボタンを選ばれた見た目にする（どの値でもなければ，どれも選ばれない）．
+       *
+       * ボタンは描き直しの対象の外に置く．月が進んで表が更新されてもフォーカスが外れない
+       */
+      function buildSegment(node, labelText, options, onPick) {
+        var label = el('span', 'seg-label', labelText);
+        label.id = node.id + '-label';
+        var group = el('span', 'seg-buttons');
+        group.setAttribute('role', 'group');
+        group.setAttribute('aria-labelledby', label.id);
+        var buttons = options.map(function (option) {
+          var button = el('button', null, option.text);
+          button.type = 'button';
+          if (option.hint) {
+            button.title = option.hint;
+          }
+          button.addEventListener('click', function () {
+            onPick(option.value);
+          });
+          group.appendChild(button);
+          return { value: option.value, node: button };
+        });
+        node.appendChild(label);
+        node.appendChild(group);
+        return function (value) {
+          buttons.forEach(function (entry) {
+            entry.node.setAttribute('aria-pressed', entry.value === value ? 'true' : 'false');
+          });
+        };
+      }
+
+      /** 値の並びを，buildSegment に渡す選択肢にする．文言は TEXT の texts / hints から引く． */
+      function segmentOptions(values, texts, hints) {
+        return values.map(function (value) {
+          return { value: value, text: texts[value], hint: hints[value] };
         });
       }
 
@@ -1245,30 +2378,836 @@
         }
         numberMode = mode;
         saveMode(mode);
-        markMode();
+        markMode(mode);
         render();
       }
 
-      // ボタンは描き直しの対象（content）の外に置く．月が進んで表が更新されてもフォーカスが外れない
-      function buildDigits() {
-        var label = el('span', 'digits-label', TEXT.digitsLabel);
-        label.id = 'digits-label';
-        var group = el('span', 'digits-buttons');
-        group.setAttribute('role', 'group');
-        group.setAttribute('aria-labelledby', 'digits-label');
-        logic.NUMBER_MODES.forEach(function (mode) {
-          var button = el('button', null, TEXT.modes[mode]);
-          button.type = 'button';
-          button.title = TEXT.modeHints[mode];
-          button.addEventListener('click', function () {
-            setMode(mode);
-          });
-          modeButtons.push({ mode: mode, node: button });
-          group.appendChild(button);
+      function setView(value) {
+        if (value === trend.view) {
+          return;
+        }
+        trend.view = value;
+        saveTrend();
+        markView(value);
+        render();
+        // 推移を開いたら，すぐに記録の続きを取りに行く
+        syncPast();
+      }
+
+      var markView = buildSegment(viewsNode, TEXT.viewLabel,
+        segmentOptions(['table', 'trend'], TEXT.views, TEXT.viewHints), setView);
+      var markMode = buildSegment(digitsNode, TEXT.digitsLabel,
+        segmentOptions(logic.NUMBER_MODES, TEXT.modes, TEXT.modeHints), setMode);
+      markView(trend.view);
+      markMode(numberMode);
+
+      // ---- 推移（グラフと集計） ----
+
+      var chart = null;
+      // 天体の選択肢を作り直すかどうかの判断に使う（中身が同じなら作り直さず，開いている一覧を閉じない）
+      var bodyOptionsKey = null;
+      // 最後に描いた内容．グラフのつまみで範囲を変えたとき，集計の表だけを描き直すのに使う
+      var drawn = null;
+      var zoomPending = false;
+
+      /** グラフの色を，いまの明暗に合わせて CSS から読む． */
+      function readPalette() {
+        var style = window.getComputedStyle(document.documentElement);
+        function token(name) {
+          return style.getPropertyValue(name).trim();
+        }
+        var series = [];
+        for (var i = 1; i <= MAX_SERIES; i++) {
+          series.push(token('--series-' + i));
+        }
+        return {
+          bg: token('--bg'),
+          line: token('--line'),
+          text: token('--text'),
+          muted: token('--muted'),
+          series: series,
+          font: window.getComputedStyle(document.body).fontFamily,
+        };
+      }
+
+      /** 人口・電力の系列の名前．資源の名前はゲームから届くので，ここには無い． */
+      function fixedSeriesName(id) {
+        return id === 'population' ? TEXT.population
+          : id === 'production' ? TEXT.production
+          : id === 'consumption' ? TEXT.consumption
+          : id === 'stored' ? TEXT.stored
+          : id === 'capacity' ? TEXT.capacity
+          : id;
+      }
+
+      /** 推移の値の書き方．増減には符号を付ける． */
+      function trendValueText(value, mode) {
+        return trend.metric === 'flow'
+          ? logic.formatDelta(value, LOCALE, mode)
+          : logic.formatAmount(value, LOCALE, mode);
+      }
+
+      /** 日付の番号（1970-01-01 からの日数）を yyyy-MM-dd に直す． */
+      function dayText(day) {
+        return new Date(Math.round(day) * DAY_MS).toISOString().slice(0, 10);
+      }
+
+      /**
+       * いま見せる日付の範囲．from / to は日付の番号で，両端を含む．
+       * full は記録の端から端までのとき true．
+       */
+      function currentWindow(model) {
+        var count = model.days.length;
+        var first = model.days[0];
+        var last = model.days[count - 1];
+        var range = trend.range;
+        if (range.preset !== null && range.preset !== 'all') {
+          // 最新の記録からさかのぼる．月が進めば，範囲も一緒に進む
+          var from = Math.max(first, last - Math.round(Number(range.preset) * 365.25));
+          return { from: from, to: last, full: from <= first };
+        }
+        if (range.preset === null && range.from !== null && range.to !== null) {
+          var start = Math.min(Math.max(range.from, first), last);
+          var end = Math.min(Math.max(range.to, first), last);
+          // 記録と重ならない範囲は，端に寄せると幅が無くなる．そのときは下の「すべて」に落とす
+          if (end > start) {
+            return { from: start, to: end, full: start <= first && end >= last };
+          }
+        }
+        return { from: first, to: last, full: true };
+      }
+
+      /** グラフの上に出す数値の一覧．名前はゲームから届く文字なので textContent で入れる． */
+      function buildTip(params) {
+        var box = el('div');
+        var list = Array.isArray(params) ? params : [params];
+        var rows = list.filter(function (item) {
+          return item && Array.isArray(item.value) && typeof item.value[1] === 'number';
         });
-        digitsNode.appendChild(label);
-        digitsNode.appendChild(group);
-        markMode();
+        if (rows.length === 0) {
+          return box;
+        }
+        box.appendChild(el('div', 'tip-date', logic.formatDate(dayText(rows[0].value[0] / DAY_MS), LOCALE)));
+        // 大きい順に並べる．線の上下の並びとそろう
+        rows.sort(function (a, b) {
+          return b.value[1] - a.value[1];
+        });
+        rows.forEach(function (item) {
+          var row = el('div', 'tip-row');
+          var key = el('span', 'key');
+          key.style.setProperty('--key', item.color);
+          row.appendChild(key);
+          row.appendChild(el('b', null, trendValueText(item.value[1], numberMode)));
+          row.appendChild(el('span', null, item.seriesName));
+          box.appendChild(row);
+        });
+        return box;
+      }
+
+      /** ECharts に渡す設定を組み立てる．plotted は { name, color, series } の並び． */
+      function chartOption(model, plotted, range, palette, log, endLabels) {
+        var count = model.days.length;
+        var peak = 0;
+
+        var series = plotted.map(function (entry, order) {
+          var data = entry.series.values.map(function (value, index) {
+            if (value !== null) {
+              peak = Math.max(peak, Math.abs(value));
+            }
+            // 対数の目盛りには 0 以下を置けない
+            return [model.days[index] * DAY_MS, value !== null && log && value <= 0 ? null : value];
+          });
+          var item = {
+            type: 'line',
+            name: entry.name,
+            data: data,
+            showSymbol: count <= SYMBOL_LIMIT,
+            symbol: 'circle',
+            symbolSize: 8,
+            lineStyle: { width: 2, color: entry.color, join: 'round', cap: 'round' },
+            // 点は背景色で縁取り，線や別の点と重なっても読めるようにする
+            itemStyle: { color: entry.color, borderColor: palette.bg, borderWidth: 2 },
+            emphasis: { focus: 'none', lineStyle: { width: 2 } },
+          };
+          if (model.metric === 'flow' && order === 0) {
+            // 増減は 0 が基準．増えているか減っているかを見分ける線を引く
+            item.markLine = {
+              silent: true,
+              symbol: 'none',
+              label: { show: false },
+              lineStyle: { color: palette.muted, type: 'solid', width: 1 },
+              data: [{ yAxis: 0 }],
+            };
+          }
+          return item;
+        });
+
+        // 縦軸の数字は，1 万に届く軸なら K・M の表記，届かなければそのまま．1 つの軸では書き方を混ぜない
+        var axisMode = peak >= 10000 ? 'compact' : 'full';
+        var zoomRange = range.full ? {} : { startValue: range.from * DAY_MS, endValue: range.to * DAY_MS };
+
+        return {
+          animation: false,
+          useUTC: true,
+          textStyle: { fontFamily: palette.font, color: palette.muted },
+          grid: { left: 4, right: endLabels ? END_LABEL_ROOM : 20, top: 16, bottom: 56, containLabel: true },
+          xAxis: {
+            type: 'time',
+            axisLine: { onZero: false, lineStyle: { color: palette.line } },
+            axisTick: { lineStyle: { color: palette.line } },
+            axisLabel: {
+              color: palette.muted,
+              hideOverlap: true,
+              formatter: { year: '{yyyy}年', month: '{M}月', day: '{M}/{d}' },
+            },
+            splitLine: { show: false },
+          },
+          yAxis: {
+            type: log ? 'log' : 'value',
+            axisLine: { show: false },
+            axisTick: { show: false },
+            axisLabel: {
+              color: palette.muted,
+              formatter: function (value) {
+                return logic.formatAmount(value, LOCALE, axisMode);
+              },
+            },
+            splitLine: { lineStyle: { color: palette.line, type: 'solid', width: 1 } },
+            minorSplitLine: { show: false },
+          },
+          tooltip: {
+            trigger: 'axis',
+            confine: true,
+            // 縦の細い線が日付に吸い付く．線そのものを狙わなくても読める
+            axisPointer: { type: 'line', lineStyle: { color: palette.muted, type: 'solid', width: 1 } },
+            backgroundColor: palette.bg,
+            borderColor: palette.line,
+            borderWidth: 1,
+            padding: [8, 12],
+            textStyle: { color: palette.text, fontFamily: palette.font, fontSize: 14 },
+            extraCssText: 'box-shadow: none; border-radius: 0;',
+            formatter: buildTip,
+          },
+          dataZoom: [
+            Object.assign({ type: 'inside' }, zoomRange),
+            Object.assign({
+              type: 'slider',
+              height: 18,
+              bottom: 8,
+              showDataShadow: false,
+              brushSelect: false,
+              borderColor: palette.line,
+              backgroundColor: 'transparent',
+              fillerColor: palette.line,
+              handleStyle: { color: palette.bg, borderColor: palette.muted },
+              moveHandleStyle: { color: palette.muted },
+              emphasis: { handleStyle: { borderColor: palette.text }, moveHandleStyle: { color: palette.text } },
+              textStyle: { color: palette.muted, fontFamily: palette.font },
+              labelFormatter: function (value) {
+                return logic.formatYearMonth(dayText(value / DAY_MS), LOCALE) || '';
+              },
+            }, zoomRange),
+          ],
+          series: series,
+        };
+      }
+
+      /**
+       * 線の右端に，系列の名前を添える．凡例まで目を往復させずに読める．
+       * 名前どうしが縦に重なるとき（線が近い）は，ずらさずにすべてやめる．ずらすと線から離れて，
+       * どの線の名前か分からなくなる．そのときは凡例と下の表で読める．
+       */
+      function placeEndLabels() {
+        endsNode.replaceChildren();
+        if (chart === null || drawn === null || !drawn.endLabels) {
+          return;
+        }
+        var model = drawn.chartModel;
+        var shown = drawn.window;
+        var places = [];
+        drawn.plotted.forEach(function (entry, seriesIndex) {
+          // 見えている範囲の中で，最後に値がある月
+          for (var i = model.days.length - 1; i >= 0 && model.days[i] >= shown.from; i--) {
+            var value = entry.series.values[i];
+            if (model.days[i] > shown.to || value === null || (drawn.log && value <= 0)) {
+              continue;
+            }
+            var pixel = chart.convertToPixel({ seriesIndex: seriesIndex }, [model.days[i] * DAY_MS, value]);
+            if (Array.isArray(pixel) && isFinite(pixel[0]) && isFinite(pixel[1])) {
+              places.push({ name: entry.name, x: pixel[0], y: pixel[1] });
+            }
+            break;
+          }
+        });
+        places.sort(function (a, b) {
+          return a.y - b.y;
+        });
+        for (var j = 1; j < places.length; j++) {
+          if (places[j].y - places[j - 1].y < END_LABEL_GAP) {
+            return;
+          }
+        }
+        places.forEach(function (place) {
+          var label = el('span', null, place.name);
+          label.style.left = (place.x + 10) + 'px';
+          label.style.top = place.y + 'px';
+          endsNode.appendChild(label);
+        });
+      }
+
+      /** グラフのつまみやホイールで範囲が変わった．集計の表だけを描き直す（グラフには触らない）． */
+      function onZoom() {
+        if (zoomPending) {
+          return;
+        }
+        zoomPending = true;
+        window.requestAnimationFrame(function () {
+          zoomPending = false;
+          if (chart === null || drawn === null) {
+            return;
+          }
+          var zoom = (chart.getOption().dataZoom || [])[0];
+          if (!zoom || typeof zoom.startValue !== 'number' || typeof zoom.endValue !== 'number') {
+            return;
+          }
+          var first = drawn.chartModel.days[0];
+          var last = drawn.chartModel.days[drawn.chartModel.days.length - 1];
+          var from = zoom.startValue / DAY_MS;
+          var to = zoom.endValue / DAY_MS;
+          // 端から端まで広げたら「すべて」に戻ったものとして扱う
+          trend.range = from <= first && to >= last
+            ? { preset: 'all', from: null, to: null }
+            : { preset: null, from: from, to: to };
+          markRange(trend.range.preset);
+          renderTrendTables(currentWindow(drawn.chartModel));
+          placeEndLabels();
+        });
+      }
+
+      /** グラフの本体を用意する．同梱の部品が読み込めていなければ null． */
+      function ensureChart() {
+        if (chart !== null) {
+          return chart;
+        }
+        var library = window.echarts;
+        if (!library || typeof library.init !== 'function') {
+          return null;
+        }
+        chart = library.init(chartNode, null, { renderer: 'canvas' });
+        chart.on('datazoom', onZoom);
+        if (typeof window.ResizeObserver === 'function') {
+          new window.ResizeObserver(function () {
+            // 見えていないあいだ（幅 0）は合わせない
+            if (chartNode.clientWidth > 0) {
+              chart.resize();
+              placeEndLabels();
+            }
+          }).observe(chartNode);
+        } else {
+          window.addEventListener('resize', function () {
+            chart.resize();
+            placeEndLabels();
+          });
+        }
+        return chart;
+      }
+
+      function syncBodyOptions(bodies) {
+        var key = bodies.map(function (body) {
+          return body.id + '\n' + body.name;
+        }).join('\n\n');
+        if (key !== bodyOptionsKey) {
+          bodyOptionsKey = key;
+          bodySelect.replaceChildren.apply(bodySelect, bodies.map(function (body) {
+            var option = el('option', null, body.name);
+            option.value = body.id;
+            return option;
+          }));
+        }
+        var known = bodies.some(function (body) {
+          return body.id === trend.body;
+        });
+        if (!known) {
+          trend.body = bodies[0].id;
+        }
+        bodySelect.value = trend.body;
+      }
+
+      /** 行に添える小さな推移の線． */
+      function sparkline(points, color) {
+        var svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+        svg.setAttribute('class', 'spark');
+        svg.setAttribute('viewBox', '0 0 96 22');
+        svg.setAttribute('preserveAspectRatio', 'none');
+        svg.setAttribute('aria-hidden', 'true');
+        if (color) {
+          svg.style.setProperty('--key', color);
+        }
+        var line = document.createElementNS('http://www.w3.org/2000/svg', 'polyline');
+        line.setAttribute('points', points);
+        svg.appendChild(line);
+        return svg;
+      }
+
+      /** 表の見出しの行．columns は [文言, クラス名] の並び． */
+      function headRow(columns) {
+        var head = el('tr');
+        columns.forEach(function (column) {
+          var th = el('th', column[1], column[0]);
+          th.scope = 'col';
+          head.appendChild(th);
+        });
+        var thead = el('thead');
+        thead.appendChild(head);
+        return thead;
+      }
+
+      /** 数値のセル．整数・簡易の表示のときは，マウスを重ねると小数までの値が出る． */
+      function numberCell(className, value, format) {
+        var node = cell(className, format(value, LOCALE, numberMode));
+        hintFull(node, format(value, LOCALE, 'full'));
+        return node;
+      }
+
+      /** 集計の表の 1 行．color は，グラフに出している系列の色（出していなければ null）． */
+      function summaryRow(row, name, color, canPick, picked, pickedCount) {
+        var line = el('tr', row.critical ? 'alert' : null);
+
+        if (canPick) {
+          var pickCell = el('td', 'plot');
+          var box = el('input');
+          box.type = 'checkbox';
+          box.checked = picked;
+          box.dataset.pick = row.id;
+          box.setAttribute('aria-label', fill(TEXT.pickLabel, name));
+          if (!picked && pickedCount >= MAX_SERIES) {
+            // 色は 6 つまで．それより増やすと見分けられなくなる
+            box.disabled = true;
+            pickCell.title = fill(TEXT.pickFull, MAX_SERIES);
+          }
+          box.addEventListener('change', function () {
+            togglePick(row.id);
+          });
+          pickCell.appendChild(box);
+          line.appendChild(pickCell);
+        }
+
+        var nameCell = el('th', 'name');
+        nameCell.scope = 'row';
+        if (color) {
+          var key = el('span', 'key');
+          key.style.setProperty('--key', color);
+          nameCell.appendChild(key);
+        }
+        nameCell.appendChild(document.createTextNode(name));
+        line.appendChild(nameCell);
+
+        var sparkCell = el('td');
+        var points = drawn.window.to > drawn.window.from
+          ? logic.sparkPoints(drawn.tableModel.series[row.index].values, drawn.tableModel.days,
+            drawn.window.from, drawn.window.to, 96, 22)
+          : null;
+        if (points !== null) {
+          sparkCell.appendChild(sparkline(points, color));
+        }
+        line.appendChild(sparkCell);
+
+        line.appendChild(numberCell(null, row.first, logic.formatAmount));
+        line.appendChild(numberCell(null, row.last, logic.formatAmount));
+
+        var perMonthClass = row.perMonth === null ? null : row.perMonth > 0 ? 'gain' : row.perMonth === 0 ? 'blank' : null;
+        var perMonthCell = numberCell(perMonthClass, row.perMonth, logic.formatDelta);
+        if (row.oneOffPerMonth !== null) {
+          var note = el('small', 'one-off', fill(TEXT.oneOff, logic.formatDelta(row.oneOffPerMonth, LOCALE, numberMode)));
+          hintFull(note, fill(TEXT.oneOff, logic.formatDelta(row.oneOffPerMonth, LOCALE, 'full')));
+          perMonthCell.appendChild(note);
+        }
+        line.appendChild(perMonthCell);
+
+        if (canPick) {
+          var emptyText = null;
+          if (row.ttl !== null) {
+            var remaining = describeTtl(row.ttl);
+            emptyText = remaining.unit ? fill(TEXT.ttlAfter, remaining.main + ' ' + remaining.unit) : remaining.main;
+          }
+          var emptyCell = cell('ttl', emptyText);
+          if (row.ttl !== null) {
+            emptyCell.title = fill(TEXT.emptyBasis, logic.formatDelta(row.steadyPerMonth, LOCALE, 'full'));
+          }
+          var around = logic.formatYearMonth(row.emptyOn, LOCALE);
+          if (around !== null) {
+            emptyCell.appendChild(el('small', 'one-off', fill(TEXT.emptyAround, around)));
+          }
+          line.appendChild(emptyCell);
+        }
+
+        line.appendChild(numberCell(null, row.min, logic.formatAmount));
+        line.appendChild(numberCell(null, row.max, logic.formatAmount));
+        return line;
+      }
+
+      /** グラフに出している系列の，月ごとの数値の表．グラフを使わなくても値を読めるようにする． */
+      function renderValuesTable(range) {
+        if (!valuesNode.open || drawn === null) {
+          valuesTableNode.replaceChildren();
+          return;
+        }
+        var model = drawn.chartModel;
+        var plotted = drawn.plotted;
+        var body = el('tbody');
+        // 新しい月を上に
+        for (var i = model.days.length - 1; i >= 0; i--) {
+          if (model.days[i] < range.from || model.days[i] > range.to) {
+            continue;
+          }
+          var line = el('tr');
+          var date = el('th', 'name', logic.formatDate(model.dates[i], LOCALE));
+          date.scope = 'row';
+          line.appendChild(date);
+          for (var j = 0; j < plotted.length; j++) {
+            var value = plotted[j].series.values[i];
+            var node = cell(null, trendValueText(value, numberMode));
+            hintFull(node, trendValueText(value, 'full'));
+            line.appendChild(node);
+          }
+          body.appendChild(line);
+        }
+        var head = el('tr');
+        var dateHead = el('th', 'name', TEXT.colDate);
+        dateHead.scope = 'col';
+        head.appendChild(dateHead);
+        plotted.forEach(function (entry) {
+          var th = el('th', null, entry.name);
+          th.scope = 'col';
+          head.appendChild(th);
+        });
+        var thead = el('thead');
+        thead.appendChild(head);
+        valuesTableNode.replaceChildren(thead, body);
+      }
+
+      /** 集計の表と数値の表を，日付の範囲に合わせて描き直す． */
+      function renderTrendTables(range) {
+        if (drawn === null) {
+          return;
+        }
+        drawn.window = range;
+        var summary = logic.summarize(drawn.tableModel, range.from, range.to);
+
+        summaryTitleNode.replaceChildren(document.createTextNode(TEXT.summaryTitle));
+        if (summary.from !== null) {
+          var span = fill(TEXT.summaryRange, logic.formatDate(summary.from, LOCALE), logic.formatDate(summary.to, LOCALE));
+          if (summary.months !== null) {
+            span += fill(TEXT.summaryMonths, summary.months.toLocaleString(LOCALE, { maximumFractionDigits: 1 }));
+          }
+          summaryTitleNode.appendChild(el('span', null, span));
+        }
+
+        // 描き直しでチェックボックスが作り直されるので，フォーカスがあれば同じ行に戻す
+        var active = document.activeElement;
+        var focused = active && tableNode.contains(active) ? active.dataset.pick : undefined;
+
+        var canPick = drawn.canPick;
+        var columns = (canPick ? [[TEXT.colPlot, 'plot']] : []).concat(
+          [[TEXT.colItem, 'name'], [TEXT.colTrend, null], [TEXT.colFirst, null], [TEXT.colLast, null], [TEXT.colPerMonth, null]],
+          canPick ? [[TEXT.colEmpty, null]] : [],
+          [[TEXT.colMin, null], [TEXT.colMax, null]]);
+        var colors = Object.create(null);
+        drawn.plotted.forEach(function (entry) {
+          colors[entry.id] = entry.color;
+        });
+        var body = el('tbody');
+        var refocus = null;
+        summary.rows.forEach(function (row, index) {
+          row.index = index;
+          var color = colors[row.id] || null;
+          var name = canPick ? row.name || row.id : fixedSeriesName(row.id);
+          var line = summaryRow(row, name, color, canPick, color !== null, drawn.plotted.length);
+          if (focused !== undefined && focused === row.id) {
+            refocus = line.querySelector('input');
+          }
+          body.appendChild(line);
+        });
+        tableNode.replaceChildren(headRow(columns), body);
+        if (refocus !== null) {
+          refocus.focus();
+        }
+
+        renderValuesTable(range);
+      }
+
+      function togglePick(id) {
+        var slots = trend.slots[trend.body];
+        trend.slots[trend.body] = logic.toggleSlot(Array.isArray(slots) ? slots : [], id, MAX_SERIES);
+        saveTrend();
+        renderTrend();
+      }
+
+      /** 推移の画面を描く．記録・選択・数値の見せ方・明暗のどれかが変わったら呼ぶ． */
+      function renderTrend() {
+        if (trend.view !== 'trend') {
+          return;
+        }
+        var range = logic.historyRange(past);
+        var bodies = logic.listBodies(past);
+        exportCsvNode.disabled = range.count === 0;
+        exportJsonNode.disabled = range.count === 0;
+
+        if (bodies.length === 0) {
+          // 見せられる記録が無い．理由を案内する
+          drawn = null;
+          trendMainNode.hidden = true;
+          var notice = noticeForState();
+          if (notice === null && pastState === 'unsupported') {
+            notice = renderNotice(TEXT.trendUnsupportedTitle, TEXT.trendUnsupportedBody, null);
+          } else if (notice === null && pastState === 'ready') {
+            notice = renderNotice(TEXT.trendNoneTitle, TEXT.trendNoneBody, null);
+          }
+          // まだ 1 度も記録を受け取っていないあいだ（取りに行っている最中）は，何も出さずに待つ
+          trendEmptyNode.replaceChildren.apply(trendEmptyNode, notice === null ? [] : [notice]);
+          trendEmptyNode.hidden = false;
+          return;
+        }
+        trendEmptyNode.hidden = true;
+        trendEmptyNode.replaceChildren();
+        trendMainNode.hidden = false;
+
+        syncBodyOptions(bodies);
+        markMetric(trend.metric);
+        markScale(trend.scale);
+        markRange(trend.range.preset);
+        // 増減には負の値があるので，対数の目盛りは選ばせない
+        scaleNode.hidden = trend.metric === 'flow';
+
+        var records = range.count === 1
+          ? fill(TEXT.trendRecordsOne, logic.formatDate(range.from, LOCALE))
+          : fill(TEXT.trendRecords, logic.formatDate(range.from, LOCALE), logic.formatDate(range.to, LOCALE), range.count);
+        trendNoteNode.textContent = records + TEXT.trendVolatile;
+
+        // 在庫と増減は資源ごと．表はどちらのときも在庫の集計を出し，グラフに出す資源をそこで選ぶ
+        var canPick = trend.metric === 'stock' || trend.metric === 'flow';
+        var chartModel = logic.buildSeries(past, trend.body, trend.metric);
+        var tableModel = trend.metric === 'flow' ? logic.buildSeries(past, trend.body, 'stock') : chartModel;
+        var shown = currentWindow(chartModel);
+        var palette = readPalette();
+
+        var plotted = [];
+        if (canPick) {
+          var ids = tableModel.series.map(function (series) {
+            return series.id;
+          });
+          var slots = trend.slots[trend.body];
+          // 最初の 1 回だけ，警告のある資源を先に選ぶ．以後は選び直さない（月ごとに色が入れ替わらないように）
+          slots = Array.isArray(slots)
+            ? logic.keepSlots(slots, ids)
+            : logic.defaultSlots(logic.summarize(tableModel, shown.from, shown.to).rows, DEFAULT_SERIES);
+          trend.slots[trend.body] = slots;
+          slots.forEach(function (id, slot) {
+            var at = id === null ? -1 : ids.indexOf(id);
+            if (at >= 0) {
+              plotted.push({
+                id: id,
+                name: chartModel.series[at].name || id,
+                color: palette.series[slot],
+                series: chartModel.series[at],
+              });
+            }
+          });
+        } else {
+          chartModel.series.forEach(function (series, index) {
+            plotted.push({ id: series.id, name: fixedSeriesName(series.id), color: palette.series[index], series: series });
+          });
+        }
+        // 目盛り．増減には負の値があるので，いつも通常の目盛りにする
+        var scale = trend.metric === 'flow' ? 'linear'
+          : trend.scale === 'auto' ? logic.autoScale(plotted.map(function (entry) {
+            return entry.series;
+          }), chartModel.days, shown.from, shown.to)
+          : trend.scale;
+        var log = scale === 'log';
+        var endLabels = plotted.length >= 2 && plotted.length <= END_LABEL_LIMIT && chartModel.days.length > 1;
+        drawn = {
+          chartModel: chartModel,
+          tableModel: tableModel,
+          plotted: plotted,
+          canPick: canPick,
+          window: shown,
+          log: log,
+          endLabels: endLabels,
+        };
+
+        // 凡例．系列が 1 つなら，上の「見るもの」と天体の名前で足りる
+        legendNode.hidden = plotted.length < 2;
+        legendNode.replaceChildren.apply(legendNode, plotted.map(function (entry) {
+          var item = el('li');
+          var key = el('span', 'key');
+          key.style.setProperty('--key', entry.color);
+          item.appendChild(key);
+          item.appendChild(document.createTextNode(entry.name));
+          return item;
+        }));
+
+        var hints = [];
+        var instance = ensureChart();
+        chartNode.hidden = instance === null;
+        if (instance === null) {
+          hints.push(TEXT.noChart);
+        } else {
+          instance.setOption(chartOption(chartModel, plotted, shown, palette, log, endLabels), { notMerge: true });
+          instance.resize();
+        }
+        placeEndLabels();
+        if (instance !== null) {
+          if (trend.metric === 'flow') {
+            hints.push(TEXT.flowHint);
+          }
+          if (canPick) {
+            hints.push(plotted.length === 0 ? TEXT.pickNone : fill(TEXT.pickHint, MAX_SERIES));
+          }
+          if (log && trend.scale === 'auto') {
+            hints.push(TEXT.autoLogHint);
+          }
+          var hiddenByLog = log && plotted.some(function (entry) {
+            return entry.series.values.some(function (value) {
+              return value !== null && value <= 0;
+            });
+          });
+          if (hiddenByLog) {
+            hints.push(TEXT.logHint);
+          }
+        }
+        setText(hintNode, hints.join(' '));
+
+        renderTrendTables(shown);
+      }
+
+      function setTrend(change) {
+        change();
+        saveTrend();
+        renderTrend();
+      }
+
+      /** ブラウザにファイルとして保存させる． */
+      function download(name, type, text) {
+        var url = URL.createObjectURL(new Blob([text], { type: type }));
+        var anchor = el('a');
+        anchor.href = url;
+        anchor.download = name;
+        anchor.hidden = true;
+        document.body.appendChild(anchor);
+        anchor.click();
+        anchor.remove();
+        // すぐに取り消すと，保存が始まる前に中身が消えるブラウザがある
+        setTimeout(function () {
+          URL.revokeObjectURL(url);
+        }, 10000);
+      }
+
+      document.getElementById('trend-body-label').textContent = TEXT.trendBody;
+      document.getElementById('trend-values-title').textContent = TEXT.valuesTitle;
+      exportCsvNode.textContent = TEXT.exportCsv;
+      exportJsonNode.textContent = TEXT.exportJson;
+      exportCsvNode.title = TEXT.exportHint;
+      exportJsonNode.title = TEXT.exportHint;
+
+      var markMetric = buildSegment(document.getElementById('trend-metric'), TEXT.metricLabel,
+        segmentOptions(logic.METRICS, TEXT.metrics, TEXT.metricHints), function (metric) {
+          setTrend(function () {
+            trend.metric = metric;
+          });
+        });
+      var markScale = buildSegment(scaleNode, TEXT.scaleLabel,
+        segmentOptions(SCALES, TEXT.scales, TEXT.scaleHints), function (scale) {
+          setTrend(function () {
+            trend.scale = scale;
+          });
+        });
+      var markRange = buildSegment(document.getElementById('trend-range'), TEXT.rangeLabel,
+        segmentOptions(RANGE_PRESETS, TEXT.ranges, TEXT.rangeHints), function (preset) {
+          setTrend(function () {
+            trend.range = { preset: preset, from: null, to: null };
+          });
+        });
+
+      bodySelect.addEventListener('change', function () {
+        setTrend(function () {
+          trend.body = bodySelect.value;
+        });
+      });
+      valuesNode.addEventListener('toggle', function () {
+        if (drawn !== null) {
+          renderValuesTable(drawn.window);
+        }
+      });
+      exportCsvNode.addEventListener('click', function () {
+        // 先頭の BOM は，Excel に UTF-8 だと分からせるため（無いと日本語が文字化けする）
+        download(logic.exportName(past, 'csv'), 'text/csv;charset=utf-8', '﻿' + logic.toCsv(past));
+      });
+      exportJsonNode.addEventListener('click', function () {
+        download(logic.exportName(past, 'json'), 'application/json', logic.toExportJson(past));
+      });
+      // OS の明暗が切り替わったら，グラフの色も合わせる
+      if (typeof window.matchMedia === 'function') {
+        var scheme = window.matchMedia('(prefers-color-scheme: dark)');
+        if (typeof scheme.addEventListener === 'function') {
+          scheme.addEventListener('change', renderTrend);
+        }
+      }
+
+      /**
+       * 記録の続きをプラグインから取ってくる．推移を見ているあいだだけ動く．
+       * 手元にある最後の番号を伝えて，その後のぶんだけを受け取る．
+       */
+      function syncPast() {
+        if (pastBusy || !pastStale || trend.view !== 'trend' || link !== 'online') {
+          return;
+        }
+        pastBusy = true;
+        var range = logic.historyRange(past);
+        var query = past.session !== null && range.last !== null
+          ? '?session=' + encodeURIComponent(past.session) + '&since=' + range.last
+          : '';
+        var controller = new AbortController();
+        var timer = setTimeout(function () {
+          controller.abort();
+        }, HISTORY_TIMEOUT_MS);
+        fetch(historyEndpoint + query, { cache: 'no-store', signal: controller.signal })
+          .then(function (response) {
+            if (response.status === 404) {
+              // 履歴を配っていない古いプラグイン
+              return null;
+            }
+            if (!response.ok) {
+              throw new Error('HTTP ' + response.status);
+            }
+            return response.json();
+          })
+          .then(function (payload) {
+            var merged = payload === null ? null : logic.mergeHistory(past, payload);
+            pastStale = false;
+            if (merged === null) {
+              if (pastState !== 'unsupported') {
+                pastState = 'unsupported';
+                render();
+              }
+              return;
+            }
+            if (merged !== past || pastState !== 'ready') {
+              if (merged.session !== past.session && trend.range.preset === null) {
+                // 別のセーブの記録に替わった．前のセーブの日付で選んだ範囲は引き継がない
+                trend.range = { preset: 'all', from: null, to: null };
+              }
+              past = merged;
+              pastState = 'ready';
+              render();
+            }
+          }, function () {
+            // 取れなかった．pastStale は true のままなので，次のポーリングでやり直す
+          })
+          .finally(function () {
+            clearTimeout(timer);
+            pastBusy = false;
+          });
       }
 
       // ---- ポーリング ----
@@ -1286,6 +3225,8 @@
         }
         view = logic.buildView(payload);
         link = 'online';
+        // 月が進んだ，セーブがロードされた，など．記録の続きも取りに行く
+        pastStale = true;
         render();
         // 描画が例外で終わったら lastRaw は古いままになり，次のポーリングで描き直す
         lastRaw = raw;
@@ -1320,10 +3261,11 @@
           .finally(function () {
             clearTimeout(timer);
             busy = false;
+            // 推移を見ていて，記録が古くなっていれば続きを取る
+            syncPast();
           });
       }
 
-      buildDigits();
       render();
       poll();
       setInterval(poll, POLL_MS);
