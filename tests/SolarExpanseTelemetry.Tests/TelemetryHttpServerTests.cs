@@ -119,6 +119,8 @@ namespace SolarExpanseTelemetry.Tests
                     Assert.Equal(HttpStatusCode.NoContent, response.StatusCode);
                     Assert.Equal("*", response.Headers["Access-Control-Allow-Origin"]);
                     Assert.Contains("GET", response.Headers["Access-Control-Allow-Methods"]);
+                    // 公開サイトからローカルへのアクセスを許すヘッダーは返さない
+                    Assert.Null(response.Headers["Access-Control-Allow-Private-Network"]);
                 }
             }
         }

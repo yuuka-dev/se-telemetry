@@ -170,14 +170,17 @@ namespace SolarExpanseTelemetry.Http
             HttpListenerResponse response = context.Response;
             try
             {
-                // WebUI をローカルファイルとして開いた場合でも読めるよう，どのオリジンからでも許可する
+                // WebUI をローカルファイルとして開いた場合でも読めるよう，どのオリジンからでも許可する（CLAUDE.md の要件）．
+                // その代わり，同じ PC のブラウザで開いている任意のページからも読める．
+                // 返すのはゲームのテレメトリだけで，書き込みの操作は持たせないこと．
                 response.AddHeader("Access-Control-Allow-Origin", "*");
 
                 if (request.HttpMethod == "OPTIONS")
                 {
+                    // Access-Control-Allow-Private-Network は付けない．
+                    // 付けると，公開サイトからローカルへのアクセスをブラウザが止める仕組みをわざわざ解除してしまう
                     response.AddHeader("Access-Control-Allow-Methods", "GET, OPTIONS");
                     response.AddHeader("Access-Control-Allow-Headers", "*");
-                    response.AddHeader("Access-Control-Allow-Private-Network", "true");
                     response.StatusCode = 204;
                     return;
                 }
