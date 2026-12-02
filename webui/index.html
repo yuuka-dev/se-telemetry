@@ -447,7 +447,8 @@
         var year = Number(match[1]);
         var month = Number(match[2]);
         var day = Number(match[3]);
-        if (month < 1 || month > 12 || day < 1 || day > daysInMonth(year, month)) {
+        // Date.UTC は 0〜99 年を 1900 年代として扱うので，計算が狂う前に弾く
+        if (year < 100 || month < 1 || month > 12 || day < 1 || day > daysInMonth(year, month)) {
           return null;
         }
         return { year: year, month: month, day: day };
@@ -457,11 +458,10 @@
         return Date.UTC(date.year, date.month - 1, date.day) / DAY_MS;
       }
 
-      /** .NET の DateTime.AddMonths と同じく，月末を越える日は月末に丸める． */
-      function addMonths(date, count) {
-        var index = date.year * 12 + (date.month - 1) + count;
-        var year = Math.floor(index / 12);
-        var month = index % 12 + 1;
+      /** .NET の DateTime.AddMonths(1) と同じく，翌月に同じ日が無ければ月末に丸める． */
+      function nextMonth(date) {
+        var year = date.month === 12 ? date.year + 1 : date.year;
+        var month = date.month === 12 ? 1 : date.month + 1;
         return { year: year, month: month, day: Math.min(date.day, daysInMonth(year, month)) };
       }
 
@@ -479,13 +479,17 @@
         if (target <= toDayNumber(prev)) {
           return null;
         }
-        var whole = (current.year - prev.year) * 12 + (current.month - prev.month);
-        if (toDayNumber(addMonths(prev, whole)) > target) {
-          whole -= 1;
+        // ゲームは月次 Tick のたびに AddMonths(1) を重ねる．1/31 の次は 2/28，その次は 3/28 になるので，
+        // 同じように 1 か月ずつ進めて数える（まとめて 2 か月足すと 3/31 になり，月数がずれる）
+        var whole = 0;
+        var from = prev;
+        var to = nextMonth(from);
+        while (toDayNumber(to) <= target) {
+          whole += 1;
+          from = to;
+          to = nextMonth(from);
         }
-        var from = toDayNumber(addMonths(prev, whole));
-        var to = toDayNumber(addMonths(prev, whole + 1));
-        return whole + (target - from) / (to - from);
+        return whole + (target - toDayNumber(from)) / (toDayNumber(to) - toDayNumber(from));
       }
 
       /**
@@ -564,8 +568,12 @@
         if (view.schema !== SUPPORTED_SCHEMA) {
           return view;
         }
-        if (payload.status !== 'ok') {
+        if (payload.status === 'waiting') {
           view.state = 'waiting';
+          return view;
+        }
+        if (payload.status !== 'ok') {
+          // 仕様に無い状態は，読めたふりをしない
           return view;
         }
 
@@ -711,6 +719,7 @@
         unknown: '不明',
         blank: '—',
         depleted: '枯渇',
+        soon: 'まもなく',
         noStock: '在庫はありません．',
         connectingTitle: 'ゲームに接続しています',
         offlineTitle: 'ゲームに接続できません',
@@ -790,6 +799,20 @@
         node.textContent = text || '';
       }
 
+      /**
+       * 尽きるまでの月数の見せ方．main が本体，unit は単位（付けないときは null）．
+       * 0.1 か月に満たない残りは「0.0 か月」ではなく言葉で出す．
+       */
+      function describeTtl(ttl) {
+        if (ttl <= 0) {
+          return { main: TEXT.depleted, unit: null };
+        }
+        if (ttl < 0.1) {
+          return { main: TEXT.soon, unit: null };
+        }
+        return { main: logic.formatTtl(ttl, LOCALE), unit: TEXT.monthsUnit };
+      }
+
       // ---- 描画 ----
 
       function renderNotice(title, body, steps) {
@@ -824,11 +847,10 @@
           var line = el('li');
 
           var months = el('span', 'months');
-          if (item.ttl <= 0) {
-            months.appendChild(el('b', null, TEXT.depleted));
-          } else {
-            months.appendChild(el('b', null, logic.formatTtl(item.ttl, LOCALE)));
-            months.appendChild(document.createTextNode(' ' + TEXT.monthsUnit));
+          var remaining = describeTtl(item.ttl);
+          months.appendChild(el('b', null, remaining.main));
+          if (remaining.unit) {
+            months.appendChild(document.createTextNode(' ' + remaining.unit));
           }
           line.appendChild(months);
 
@@ -890,7 +912,8 @@
 
         var ttl = null;
         if (row.ttl !== null) {
-          ttl = row.ttl <= 0 ? TEXT.depleted : logic.formatTtl(row.ttl, LOCALE) + ' ' + TEXT.monthsUnit;
+          var remaining = describeTtl(row.ttl);
+          ttl = remaining.unit ? remaining.main + ' ' + remaining.unit : remaining.main;
         }
         line.appendChild(cell('ttl', ttl));
         return line;
@@ -901,7 +924,9 @@
 
         var title = el('h3', null, body.name);
         if (body.type) {
-          title.appendChild(el('span', 'kind', TEXT.types[body.type] || body.type));
+          // 知らない種類は，ゲームの値をそのまま出す
+          var known = Object.prototype.hasOwnProperty.call(TEXT.types, body.type);
+          title.appendChild(el('span', 'kind', known ? TEXT.types[body.type] : body.type));
         }
         box.appendChild(title);
 
@@ -1004,10 +1029,11 @@
         } catch (error) {
           payload = null;
         }
-        lastRaw = raw;
         view = logic.buildView(payload);
         link = 'online';
         render();
+        // 描画が例外で終わったら lastRaw は古いままになり，次のポーリングで描き直す
+        lastRaw = raw;
       }
 
       function lose() {
@@ -1045,6 +1071,12 @@
       render();
       poll();
       setInterval(poll, POLL_MS);
+      // 裏にあるタブはタイマーが間引かれる．表に戻ったらすぐ取り直す
+      document.addEventListener('visibilitychange', function () {
+        if (!document.hidden) {
+          poll();
+        }
+      });
     })();
   </script>
 </body>

@@ -69,11 +69,20 @@ test('月末に丸められた日付も 1 か月と数える', () => {
   assert.equal(logic.monthsBetween('2032-01-31', '2032-02-29'), 1);
 });
 
+test('月末に丸められたあとは，丸められた日のまま数える', () => {
+  // ゲームは AddMonths(1) を重ねるので 1/31 → 2/28 → 3/28 → 4/28 と進む．
+  // 高速進行で 2 回ぶんがまとまると，1/31 から 3/28 までが 2 か月になる
+  assert.equal(logic.monthsBetween('2031-01-31', '2031-03-28'), 2);
+  assert.equal(logic.monthsBetween('2031-01-31', '2031-04-28'), 3);
+  // うるう年は 2/29 で止まる
+  assert.equal(logic.monthsBetween('2032-01-31', '2032-03-29'), 2);
+});
+
 test('1 か月に満たない間隔は日数で按分する', () => {
   // 3 月は 31 日
   assertClose(logic.monthsBetween('2031-03-01', '2031-03-16'), 15 / 31);
-  // 1/31 → 2/28 が 1 か月．そこから 3/31 までの 31 日のうち 1 日
-  assertClose(logic.monthsBetween('2031-01-31', '2031-03-01'), 1 + 1 / 31);
+  // 1/31 → 2/28 が 1 か月．次の 3/28 までの 28 日のうち 1 日
+  assertClose(logic.monthsBetween('2031-01-31', '2031-03-01'), 1 + 1 / 28);
 });
 
 test('日付が無い・不正・進んでいないときは null', () => {
@@ -85,6 +94,8 @@ test('日付が無い・不正・進んでいないときは null', () => {
   assert.equal(logic.monthsBetween('2031-02-30', '2031-03-30'), null);
   assert.equal(logic.monthsBetween('2031/03/01', '2031/04/01'), null);
   assert.equal(logic.monthsBetween(20310301, 20310401), null);
+  // .NET の DateTime の初期値（0001-01-01）が紛れても，日付として扱わない
+  assert.equal(logic.monthsBetween('0001-01-01', '2031-04-01'), null);
 });
 
 // ---- 資源 1 行ぶんの計算 ----
@@ -194,8 +205,26 @@ test('知らない形式の JSON は未対応として扱う', () => {
   assert.equal(logic.buildView([]).state, 'unsupported');
 });
 
+test('仕様に無い status は未対応として扱う', () => {
+  const unknown = payload('2051-11-18', '2051-10-18', ['66', '地球', [['water', 80, 100]]]);
+  unknown.status = 'paused';
+
+  assert.equal(logic.buildView(unknown).state, 'unsupported');
+  assert.equal(logic.buildView({ schema: 1, bodies: [] }).state, 'unsupported');
+});
+
 test('天体が無ければ空として扱う', () => {
   assert.equal(logic.buildView(payload('2051-11-18', '2051-10-18')).state, 'empty');
+});
+
+test('前回より日付が戻っていたら前月比を出さない', () => {
+  // 別のセーブをロードした直後などに起こりうる
+  const view = logic.buildView(payload('2051-03-18', '2051-10-18', ['66', '地球', [['water', 80, 100]]]));
+
+  assert.equal(view.state, 'ok');
+  assert.equal(view.months, null);
+  assert.equal(view.bodies[0].rows[0].delta, null);
+  assert.equal(view.shortages.length, 0);
 });
 
 test('天体ごとに人口・電力・資源の行を組み立てる', () => {
@@ -242,6 +271,17 @@ test('12 か月以内に尽きる資源を全天体から集めて短い順に�
   assert.equal(view.shortages[0].bodyId, '59');
   assert.equal(view.shortages[0].value, 10);
   assert.equal(view.shortages[0].delta, -10);
+});
+
+test('尽きるまでの月数が同じなら天体の並びのまま', () => {
+  const view = logic.buildView(payload('2051-11-18', '2051-10-18',
+    ['66', '地球', [['water', 80, 100]]],
+    ['59', '火星', [['water', 40, 50], ['oxygen', 8, 10]]],
+    ['87', '月', [['water', 4, 5]]]));
+
+  assert.deepEqual(
+    Array.from(view.shortages, item => `${item.bodyName}/${item.id}`),
+    ['地球/water', '火星/water', '火星/oxygen', '月/water']);
 });
 
 test('欠けた項目があっても例外にならない', () => {
@@ -296,6 +336,16 @@ test('尽きるまでの月数は切り捨てて多めに見せない', () => {
   assert.equal(logic.formatTtl(0, 'ja-JP'), '0.0');
   assert.equal(logic.formatTtl(1234.5, 'ja-JP'), '999+');
   assert.equal(logic.formatTtl(null, 'ja-JP'), null);
+});
+
+test('尽きるまでの月数の表記の境目', () => {
+  assert.equal(logic.formatTtl(0.04, 'ja-JP'), '0.0');
+  // 小数の誤差で 3 に届いていない値は，切り捨てて 2.9
+  assert.equal(logic.formatTtl(2.9999999999999996, 'ja-JP'), '2.9');
+  assert.equal(logic.formatTtl(9.99, 'ja-JP'), '9.9');
+  assert.equal(logic.formatTtl(10, 'ja-JP'), '10');
+  assert.equal(logic.formatTtl(999.9, 'ja-JP'), '999');
+  assert.equal(logic.formatTtl(1000, 'ja-JP'), '999+');
 });
 
 test('日付はその言語の書き方にする', () => {
