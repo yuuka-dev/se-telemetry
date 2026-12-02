@@ -132,4 +132,5 @@ dotnet ilspycmd -p -o decompiled -r $m "$m\Assembly-CSharp.dll"
 - `CurrentCrew` がゲーム画面の人口表示と一致するか．
 - `LEManager.CurrentLocSet` が返す値と `ELanguage` の対応（`jp` と `ja-JP` など）．
 - セーブのロード時に `TimeController` / `ObjectInfoManager` が作り直されるかどうか．
-- `ObjectInfoData.ListRowResourcesData` の getter は，セーブ用に縮めたリストを元に戻す処理を含む．メインスレッドから読むぶんには問題ない見込みだが，実機では未確認．
+- `ObjectInfoData.ListRowResourcesData` の getter は，セーブ用に縮めたリストを元に戻す処理を含む．ゲーム自身も毎日の処理（`ObjectInfo.OnEachDayUpdateStorageAndDepositsBalance`）で全天体ぶんこの getter を呼んでいるので，プラグインが読んでも状態は変わらない見込み．実機では未確認．
+- 天体の ID には `ObjectInfo.id`（public フィールド `int`，初期値 -1）を使っている．セーブをまたいで変わらないかは未確認．
