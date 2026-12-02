@@ -131,7 +131,7 @@ dotnet ilspycmd -p -o decompiled -r $m "$m\Assembly-CSharp.dll"
 - **月次 Tick はカレンダーの月初ではない．** セーブをロードした時点のゲーム内日付から 1 か月ごとに来る（2051-08-20 にロードすると，最初の Tick は 2051-09-20）．ゲームはロード時に `nextMonth` を「現在日時 + 1 か月」に設定し直す．
 - **`LEManager.CurrentLocSet` は `jp-JP` のような形式を返す**（日本語の場合）．`ELanguage` の `jp` とは表記が違う．
 - **`allObjectInfos` には軌道も含まれる．** `地球 [軌道]` や `地球 宇宙ステーション 1` が，種類 `Orbit` として取れる．
-- **在庫の一覧には「エネルギー」（`id_resource_energy`）と「人間」（`id_resource_human`）も 1 行として入っている．** 値はそれぞれ蓄電量・人口と同じ．
+- **在庫の一覧には「エネルギー」（`id_resource_energy`）と「人間」（`id_resource_human`）も 1 行として入っている．** 値はそれぞれ蓄電量・人口と同じ．重複するので，プラグインは在庫からこの 2 つを外している（`Telemetry/StockFilter.cs`）．
 - **`CurrentCrew` や在庫の値は，ゲーム画面の表示とほぼ一致する．**
 - **全天体の読み取りは 7 ms で終わる**（拠点のある天体が 9 個のセーブで計測）．
 

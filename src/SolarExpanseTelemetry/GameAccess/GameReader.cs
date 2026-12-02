@@ -310,12 +310,13 @@ namespace SolarExpanseTelemetry.GameAccess
 
                 // 読み取れなかったときは null のまま渡す（ゼロにすると本当のゼロと区別できない）
                 double? value = ToDouble(GetProperty(_rowValue, row));
-                if (value.HasValue && value.Value != 0.0)
-                {
-                    hasStock = true;
-                }
                 result.Add(new ResourceAmount { Id = id, Name = Translate(id, nameCache), Value = value });
             }
+
+            // 人口と蓄電量は専用の欄で出しているので，在庫からは外す．
+            // 在庫の有無は外したあとで判定する（人だけ・電力だけの天体を「在庫あり」にしない）
+            StockFilter.RemoveExcluded(result);
+            hasStock = result.Exists(resource => resource.Value.HasValue && resource.Value.Value != 0.0);
             return result;
         }
 
