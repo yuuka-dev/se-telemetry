@@ -272,6 +272,41 @@ test('1 か月に満たない間隔でも一時的な出入りを同じ割合で
   assert.equal(row.critical, false);
 });
 
+test('誤差ほどの一時的な出入りは無かったものとして扱う', () => {
+  // 実機で観測した値．支払いと払い戻しが打ち消し合い，1e-7 ほどの誤差だけが届いた
+  const metal = logic.analyze(
+    { id: 'metal', value: 12358.713978036825, prev: 12305.39397802691, oneOff: -3.399145498406142e-8 }, 1);
+  assert.equal(metal.oneOff, null);
+  assertClose(metal.steady, metal.delta);
+  assert.equal(metal.ttl, null);
+
+  const silicon = logic.analyze(
+    { id: 'silicon', value: 5682.718372147228, prev: 5314.438372424647, oneOff: -4.529601937974803e-7 }, 1);
+  assert.equal(silicon.oneOff, null);
+
+  // 表示できる大きさ（小数 2 桁）からは，一時的な出入りとして扱う
+  assert.equal(logic.analyze({ id: 'metal', value: 100, prev: 100, oneOff: -0.004 }, 1).oneOff, null);
+  assert.equal(logic.analyze({ id: 'metal', value: 100, prev: 100.01, oneOff: -0.01 }, 1).oneOff, -0.01);
+});
+
+test('実機で観測した建設費を除くと，続く増減が元のペースに戻る', () => {
+  // 地球でガラス 500 と合金 100 を建設に使った月（2053-03-08 → 2053-04-09）．
+  // 建設していない月の前月比は，どちらも +6.2 だった
+  const glass = logic.analyze(
+    { id: 'glass', value: 872.6699520000012, prev: 1366.4699520000008, oneOff: -500.000000000001 }, 1);
+  assertClose(glass.delta, -493.8, 'ガラスの前月比');
+  assert.ok(Math.abs(glass.oneOff - -500) < 1e-9);
+  assert.ok(Math.abs(glass.steady - 6.2) < 1e-6, `ガラスの続く増減 ${glass.steady}`);
+  // 建設費を除かないと 872.67 ÷ 493.8 = 1.8 か月で赤くなっていた
+  assert.equal(glass.ttl, null);
+  assert.equal(glass.critical, false);
+
+  const alloy = logic.analyze(
+    { id: 'alloy', value: 1928.7754820000011, prev: 2022.5754820000082, oneOff: -100.00000000000841 }, 1);
+  assert.ok(Math.abs(alloy.steady - 6.2) < 1e-6, `合金の続く増減 ${alloy.steady}`);
+  assert.equal(alloy.critical, false);
+});
+
 test('前回値が無ければ一時的な出入りも出さない', () => {
   const row = logic.analyze({ id: 'metal', value: 100, prev: null, oneOff: -500 }, 1);
 

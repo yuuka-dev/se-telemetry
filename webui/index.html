@@ -490,6 +490,9 @@
       /** 上の許容を量に比例させるときの係数（倍精度の誤差は量の 1e-16 倍ほど．余裕を見て 1e-12）． */
       var STEADY_RELATIVE_EPSILON = 1e-12;
 
+      /** 一時的な出入り（期間の合計）がこれ未満なら無かったものとして扱う．小数 2 桁の表示で 0 になる大きさ． */
+      var ONE_OFF_MIN = 0.005;
+
       var DAY_MS = 86400000;
 
       function isNumber(value) {
@@ -592,11 +595,15 @@
 
         // oneOff は期間の合計で届く．建設費が混ざったままだと，1 回きりの支出で残り月数が短く出る
         var oneOffTotal = numberOrNull(resource.oneOff);
-        if (oneOffTotal !== null && oneOffTotal !== 0) {
+        // 量が大きいほど小数の誤差も大きくなるので，許容は量に比例させる
+        var scale = Math.max(Math.abs(value), Math.abs(prev));
+        // 支払いと払い戻しが打ち消し合うと，誤差だけが残って届くことがある（実機で 1e-7 程度を観測）．
+        // 表示できない大きさの出入りは無かったものとして扱い，「うち建設など 0」と出さない
+        var oneOffMin = Math.max(ONE_OFF_MIN, STEADY_RELATIVE_EPSILON * scale);
+        if (oneOffTotal !== null && Math.abs(oneOffTotal) >= oneOffMin) {
           row.oneOff = oneOffTotal / months;
           row.steady = row.delta - row.oneOff;
-          // 量が大きいほど引き算の誤差も大きくなるので，許容は量に比例させる
-          var tolerance = Math.max(STEADY_EPSILON, STEADY_RELATIVE_EPSILON * Math.max(Math.abs(value), Math.abs(prev)));
+          var tolerance = Math.max(STEADY_EPSILON, STEADY_RELATIVE_EPSILON * scale);
           if (Math.abs(row.steady) < tolerance) {
             // 引き算の小数の誤差だけが残った．続く増減は無い
             row.steady = 0;
