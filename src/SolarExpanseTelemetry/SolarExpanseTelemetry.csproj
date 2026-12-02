@@ -1,0 +1,47 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net472</TargetFramework>
+    <AssemblyName>SolarExpanseTelemetry</AssemblyName>
+    <RootNamespace>SolarExpanseTelemetry</RootNamespace>
+    <Version>0.1.0</Version>
+  </PropertyGroup>
+
+  <!--
+    参照はすべてゲームフォルダの DLL を直接指す（NuGet パッケージは使わない）．
+    Private=false にして，ゲーム側の DLL を出力フォルダへコピーしない．
+
+    Assembly-CSharp.dll はあえて参照していない．
+    ゲーム側の型は HarmonyLib.AccessTools で名前から Null 安全に解決し，
+    ベータ更新で型やフィールドが消えてもプラグイン全体が読み込み失敗にならないようにするため．
+  -->
+  <ItemGroup>
+    <Reference Include="BepInEx" HintPath="$(BepInExCoreDir)\BepInEx.dll" Private="false" />
+    <Reference Include="0Harmony" HintPath="$(BepInExCoreDir)\0Harmony.dll" Private="false" />
+    <Reference Include="UnityEngine" HintPath="$(ManagedDir)\UnityEngine.dll" Private="false" />
+    <Reference Include="UnityEngine.CoreModule" HintPath="$(ManagedDir)\UnityEngine.CoreModule.dll" Private="false" />
+    <Reference Include="UnityEngine.JSONSerializeModule" HintPath="$(ManagedDir)\UnityEngine.JSONSerializeModule.dll" Private="false" />
+    <!-- UnityEngine.CoreModule が netstandard 2.1 を参照しているため，ゲーム同梱の facade を渡す -->
+    <Reference Include="netstandard" HintPath="$(ManagedDir)\netstandard.dll" Private="false" />
+  </ItemGroup>
+
+  <!-- ゲームパスの設定漏れを，参照解決の分かりにくいエラーになる前に検出する -->
+  <Target Name="ValidateGamePath" BeforeTargets="BeforeBuild">
+    <Error Condition="!Exists('$(ManagedDir)\UnityEngine.CoreModule.dll')"
+           Text="ゲームが見つかりません: '$(GamePath)'．リポジトリ直下の Local.props に GamePath を設定してください（Local.props.example を参照）．" />
+    <Error Condition="!Exists('$(BepInExCoreDir)\BepInEx.dll')"
+           Text="BepInEx 5 が見つかりません: '$(BepInExCoreDir)'．ゲームフォルダに BepInEx 5 (x64) を導入してください．" />
+  </Target>
+
+  <!-- ビルド後に BepInEx\plugins\SolarExpanseTelemetry へコピーする．止めるには DeployToGame=false を指定する -->
+  <Target Name="DeployToGame" AfterTargets="Build"
+          Condition="'$(DeployToGame)' != 'false' And Exists('$(BepInExPluginsDir)')">
+    <ItemGroup>
+      <_DeployFile Include="$(TargetPath)" />
+      <_DeployFile Include="$(TargetDir)$(TargetName).pdb" Condition="Exists('$(TargetDir)$(TargetName).pdb')" />
+    </ItemGroup>
+    <Copy SourceFiles="@(_DeployFile)" DestinationFolder="$(BepInExPluginsDir)\$(AssemblyName)" ContinueOnError="true" />
+    <Message Importance="high" Text="デプロイ先: $(BepInExPluginsDir)\$(AssemblyName)" />
+  </Target>
+
+</Project>

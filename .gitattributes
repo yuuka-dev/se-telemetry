@@ -1,0 +1,12 @@
+# 改行コードはリポジトリ内では LF に正規化する（Windows / WSL の両方で作業するため）
+* text=auto
+
+*.cs      text diff=csharp
+*.csproj  text
+*.props   text
+*.sln     text eol=crlf
+*.html    text diff=html
+*.md      text
+
+*.dll     binary
+*.png     binary

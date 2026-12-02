@@ -1,0 +1,17 @@
+<Project>
+
+  <!-- ローカル設定（.gitignore 対象）．存在すれば GamePath をここで上書きする -->
+  <Import Project="$(MSBuildThisFileDirectory)Local.props"
+          Condition="Exists('$(MSBuildThisFileDirectory)Local.props')" />
+
+  <PropertyGroup>
+    <!-- Local.props が無い，または GamePath 未設定のときは Steam の既定インストール先にフォールバックする -->
+    <GamePath Condition="'$(GamePath)' == ''">C:\Program Files (x86)\Steam\steamapps\common\Solar Expanse</GamePath>
+
+    <!-- ゲームフォルダから派生するパス -->
+    <ManagedDir>$(GamePath)\Solar Expanse_Data\Managed</ManagedDir>
+    <BepInExCoreDir>$(GamePath)\BepInEx\core</BepInExCoreDir>
+    <BepInExPluginsDir>$(GamePath)\BepInEx\plugins</BepInExPluginsDir>
+  </PropertyGroup>
+
+</Project>

@@ -1,0 +1,19 @@
+<Project>
+
+  <!--
+    このファイルを Local.props という名前でコピーし，GamePath を自分の環境に合わせて書き換える．
+    Local.props は .gitignore 対象なのでコミットされない．
+    Local.props が無い場合は Steam の既定インストール先
+    (C:\Program Files (x86)\Steam\steamapps\common\Solar Expanse) が使われる．
+
+    GamePath の調べ方: Steam ライブラリで Solar Expanse を右クリック
+      → 管理 → ローカルファイルを閲覧
+  -->
+  <PropertyGroup>
+    <GamePath>D:\SteamLibrary\steamapps\common\Solar Expanse</GamePath>
+
+    <!-- ビルド後に BepInEx\plugins へ自動コピーしたくない場合は false にする -->
+    <!-- <DeployToGame>false</DeployToGame> -->
+  </PropertyGroup>
+
+</Project>
