@@ -1,0 +1,1051 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <!-- 通信先はローカルのプラグインだけ．外部のスクリプト・フォント・画像は読み込まない -->
+  <meta http-equiv="Content-Security-Policy"
+        content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src http://localhost:* http://127.0.0.1:*; base-uri 'none'; form-action 'none'">
+  <title>Solar Expanse テレメトリ</title>
+  <style>
+    /* 色は役割ごとに 1 つ．赤（--alert）は「12 か月以内に尽きる」にだけ使う */
+    :root {
+      color-scheme: light dark;
+      --bg: #f2f4f9;
+      --line: #d3d9e8;
+      --text: #1a2036;
+      --muted: #596280;
+      --alert: #c0281b;
+      --alert-wash: #fbe4e0;
+      --gain: #0d6f66;
+      /* 数字が読みやすい UD フォントを優先する（Windows 10 以降に標準で入っている） */
+      --font: "BIZ UDPGothic", "Yu Gothic UI", "Hiragino Sans", "Noto Sans JP", Meiryo, system-ui, sans-serif;
+    }
+
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #131829;
+        --line: #2d3757;
+        --text: #e8ebf5;
+        --muted: #99a3c1;
+        --alert: #ff7b6c;
+        --alert-wash: rgba(255, 99, 82, 0.15);
+        --gain: #7fd6c2;
+      }
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--text);
+      font: 0.9375rem/1.5 var(--font);
+      /* 桁をそろえて，更新のたびに数字が横に揺れないようにする */
+      font-variant-numeric: tabular-nums;
+    }
+
+    h1,
+    h2,
+    h3,
+    p,
+    ol,
+    ul,
+    dl,
+    dd {
+      margin: 0;
+    }
+
+    .page {
+      max-inline-size: 110rem;
+      margin: 0 auto;
+      padding: 1.5rem clamp(1rem, 3vw, 2.5rem) 3rem;
+    }
+
+    /* ---- 見出し（ゲーム内日付と接続の状態） ---- */
+
+    .masthead {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 0.25rem 2rem;
+    }
+
+    .masthead h1 {
+      font-size: 0.9375rem;
+      font-weight: 700;
+      color: var(--muted);
+    }
+
+    .link {
+      color: var(--muted);
+    }
+
+    .link::before {
+      content: "";
+      display: inline-block;
+      inline-size: 0.5rem;
+      block-size: 0.5rem;
+      margin-inline-end: 0.5rem;
+      border-radius: 50%;
+      background: var(--muted);
+    }
+
+    .link[data-state="online"]::before {
+      background: var(--gain);
+    }
+
+    .link[data-state="offline"]::before {
+      background: none;
+      box-shadow: inset 0 0 0 2px var(--muted);
+    }
+
+    .date {
+      flex-basis: 100%;
+      font-size: 1.875rem;
+      font-weight: 700;
+      line-height: 1.25;
+    }
+
+    .period {
+      flex-basis: 100%;
+      color: var(--muted);
+    }
+
+    .stale {
+      margin-top: 1.25rem;
+      padding: 0.5rem 0.875rem;
+      border-inline-start: 3px solid var(--text);
+      font-weight: 700;
+    }
+
+    /* 接続が切れているあいだ，古い内容だと分かるように薄くする */
+    .content[data-stale="true"] {
+      opacity: 0.5;
+    }
+
+    /* ---- 12 か月以内に尽きる資源 ---- */
+
+    .shortage {
+      margin-top: 2rem;
+    }
+
+    .shortage h2,
+    .bodies-title {
+      font-size: 1rem;
+      font-weight: 700;
+    }
+
+    .shortage-none {
+      color: var(--muted);
+    }
+
+    /* 下の天体の表と同じ段組み．差し迫っている順に，左の段の上から並ぶ */
+    .shortage ol {
+      columns: 26rem;
+      column-gap: 2.5rem;
+      margin-top: 0.5rem;
+      padding: 0;
+      list-style: none;
+    }
+
+    .shortage li {
+      break-inside: avoid;
+      display: grid;
+      grid-template-columns: 6.25rem 6rem minmax(0, 1fr);
+      align-items: baseline;
+      gap: 0 0.875rem;
+      padding: 0.4rem 0;
+      border-bottom: 1px solid var(--line);
+    }
+
+    .shortage .months {
+      color: var(--alert);
+      text-align: right;
+      white-space: nowrap;
+    }
+
+    .shortage .months b {
+      font-size: 1.5rem;
+      line-height: 1;
+    }
+
+    /* 12 か月を端から端までとした残りの長さ．短いほど差し迫っている */
+    .gauge {
+      align-self: center;
+      block-size: 0.375rem;
+      background: var(--alert-wash);
+    }
+
+    .gauge span {
+      display: block;
+      block-size: 100%;
+      inline-size: var(--fill, 0%);
+      min-inline-size: 2px;
+      background: var(--alert);
+    }
+
+    .shortage .what {
+      font-weight: 700;
+    }
+
+    .shortage .where {
+      color: var(--muted);
+      margin-inline-start: 0.625rem;
+      font-weight: 400;
+    }
+
+    /* ---- 天体ごとの表 ---- */
+
+    .bodies-title {
+      margin-top: 2.5rem;
+    }
+
+    /* 行数が天体ごとに大きく違うので，段組みで上から詰める */
+    .bodies {
+      columns: 26rem;
+      column-gap: 2.5rem;
+      margin-top: 0.75rem;
+    }
+
+    .body {
+      break-inside: avoid;
+      margin-bottom: 2.25rem;
+      padding-top: 0.625rem;
+      border-top: 2px solid var(--text);
+    }
+
+    .body h3 {
+      font-size: 1.125rem;
+      font-weight: 700;
+      line-height: 1.3;
+    }
+
+    .body .kind {
+      margin-inline-start: 0.625rem;
+      font-size: 0.8125rem;
+      font-weight: 400;
+      color: var(--muted);
+    }
+
+    .vitals {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.125rem 1.5rem;
+      margin-top: 0.375rem;
+    }
+
+    .vitals div {
+      display: flex;
+      align-items: baseline;
+      gap: 0.4rem;
+    }
+
+    .vitals dt {
+      font-size: 0.8125rem;
+      color: var(--muted);
+    }
+
+    .vitals dd {
+      font-weight: 700;
+    }
+
+    .body table {
+      inline-size: 100%;
+      margin-top: 0.5rem;
+      border-collapse: collapse;
+    }
+
+    .body thead th {
+      padding: 0.25rem 0.5rem;
+      border-bottom: 1px solid var(--line);
+      font-size: 0.8125rem;
+      font-weight: 400;
+      color: var(--muted);
+      text-align: right;
+      white-space: nowrap;
+    }
+
+    .body tbody th,
+    .body tbody td {
+      padding: 0.3rem 0.5rem;
+      border-bottom: 1px solid var(--line);
+    }
+
+    .body thead th:first-child,
+    .body tbody th {
+      padding-inline-start: 0.625rem;
+      text-align: left;
+    }
+
+    /* 数値の列は幅の目安をそろえ，どの天体の表でも同じ位置に並ぶようにする．
+       桁が多いときは自動で広がる（余った幅は資源名の列が受け持つ） */
+    .body thead th:first-child {
+      inline-size: 100%;
+    }
+
+    .body thead th:nth-child(2) {
+      min-inline-size: 6.5rem;
+    }
+
+    .body thead th:nth-child(3) {
+      min-inline-size: 5.75rem;
+    }
+
+    .body thead th:nth-child(4) {
+      min-inline-size: 6.25rem;
+    }
+
+    .body tbody th {
+      font-weight: 400;
+    }
+
+    .body tbody td {
+      text-align: right;
+      white-space: nowrap;
+    }
+
+    .body td.gain {
+      color: var(--gain);
+    }
+
+    .body td.blank {
+      color: var(--muted);
+    }
+
+    .body tr.alert th,
+    .body tr.alert td {
+      background: var(--alert-wash);
+    }
+
+    .body tr.alert th {
+      box-shadow: inset 3px 0 0 var(--alert);
+    }
+
+    .body tr.alert td.ttl {
+      color: var(--alert);
+      font-weight: 700;
+    }
+
+    .body .no-stock {
+      margin-top: 0.5rem;
+      color: var(--muted);
+    }
+
+    /* 長い名前（切れ目の無い単語）で表が段からはみ出さないよう，途中で折り返せるようにする */
+    .body h3,
+    .body tbody th,
+    .shortage .what {
+      overflow-wrap: anywhere;
+    }
+
+    /* 幅の狭い画面では，数値の列の幅の目安を外して詰める */
+    @media (max-width: 34rem) {
+      .body thead th:nth-child(n + 2) {
+        min-inline-size: 0;
+      }
+
+      .body thead th:nth-child(n + 2),
+      .body tbody td {
+        padding-inline: 0.375rem;
+      }
+
+      .shortage li {
+        grid-template-columns: 5.5rem 3rem minmax(0, 1fr);
+        gap: 0 0.625rem;
+      }
+    }
+
+    /* ---- 表示するものが無いとき ---- */
+
+    .notice {
+      max-inline-size: 40rem;
+      margin-top: 3rem;
+    }
+
+    .notice h2 {
+      font-size: 1.5rem;
+      line-height: 1.3;
+    }
+
+    .notice p,
+    .notice ul {
+      margin-top: 0.75rem;
+    }
+
+    .notice ul {
+      padding-inline-start: 1.25rem;
+    }
+
+    .notice code {
+      font-family: inherit;
+      font-weight: 700;
+    }
+
+    .foot {
+      margin-top: 3rem;
+      font-size: 0.8125rem;
+      color: var(--muted);
+      overflow-wrap: anywhere;
+    }
+  </style>
+</head>
+<body>
+  <div class="page">
+    <header class="masthead">
+      <h1>Solar Expanse テレメトリ</h1>
+      <p class="link" id="link" data-state="connecting" role="status"></p>
+      <p class="date" id="date" hidden></p>
+      <p class="period" id="period" hidden></p>
+    </header>
+    <p class="stale" id="stale" hidden></p>
+    <main class="content" id="content"></main>
+    <p class="foot" id="foot"></p>
+  </div>
+
+  <noscript>このページの表示には JavaScript が必要です．</noscript>
+
+  <script id="telemetry-logic">
+    // 計算だけを置く．document / window / fetch には触らない．
+    // tests/webui/telemetry-logic.test.mjs がこの script 要素を取り出して単体テストする．
+    var TelemetryLogic = (function () {
+      'use strict';
+
+      /** このページが読める JSON の形の版（docs/telemetry-api.md の schema）． */
+      var SUPPORTED_SCHEMA = 1;
+
+      /** 尽きるまでの月数がこれ未満なら警告する． */
+      var TTL_ALERT_MONTHS = 12;
+
+      var DAY_MS = 86400000;
+
+      function isNumber(value) {
+        return typeof value === 'number' && isFinite(value);
+      }
+
+      function numberOrNull(value) {
+        return isNumber(value) ? value : null;
+      }
+
+      function textOrNull(value) {
+        return typeof value === 'string' && value !== '' ? value : null;
+      }
+
+      function daysInMonth(year, month) {
+        return new Date(Date.UTC(year, month, 0)).getUTCDate();
+      }
+
+      /** yyyy-MM-dd を読む．形式や日付が正しくなければ null． */
+      function parseDate(text) {
+        var match = typeof text === 'string' ? /^(\d{4})-(\d{2})-(\d{2})$/.exec(text) : null;
+        if (!match) {
+          return null;
+        }
+        var year = Number(match[1]);
+        var month = Number(match[2]);
+        var day = Number(match[3]);
+        if (month < 1 || month > 12 || day < 1 || day > daysInMonth(year, month)) {
+          return null;
+        }
+        return { year: year, month: month, day: day };
+      }
+
+      function toDayNumber(date) {
+        return Date.UTC(date.year, date.month - 1, date.day) / DAY_MS;
+      }
+
+      /** .NET の DateTime.AddMonths と同じく，月末を越える日は月末に丸める． */
+      function addMonths(date, count) {
+        var index = date.year * 12 + (date.month - 1) + count;
+        var year = Math.floor(index / 12);
+        var month = index % 12 + 1;
+        return { year: year, month: month, day: Math.min(date.day, daysInMonth(year, month)) };
+      }
+
+      /**
+       * 2 つの日付のあいだが何か月か．ゲームと同じ暦の月で数え，端数は日数で按分する．
+       * 日付が無い・不正・進んでいないときは null．
+       */
+      function monthsBetween(prevText, currentText) {
+        var prev = parseDate(prevText);
+        var current = parseDate(currentText);
+        if (!prev || !current) {
+          return null;
+        }
+        var target = toDayNumber(current);
+        if (target <= toDayNumber(prev)) {
+          return null;
+        }
+        var whole = (current.year - prev.year) * 12 + (current.month - prev.month);
+        if (toDayNumber(addMonths(prev, whole)) > target) {
+          whole -= 1;
+        }
+        var from = toDayNumber(addMonths(prev, whole));
+        var to = toDayNumber(addMonths(prev, whole + 1));
+        return whole + (target - from) / (to - from);
+      }
+
+      /**
+       * 資源 1 行ぶんの前月比（1 か月あたりの増減）と，尽きるまでの月数を求める．
+       * 求められない項目は null のままにする．
+       */
+      function analyze(resource, months) {
+        var id = textOrNull(resource.id);
+        var value = numberOrNull(resource.value);
+        var prev = numberOrNull(resource.prev);
+        var row = {
+          id: id,
+          name: textOrNull(resource.name) || id || '?',
+          value: value,
+          delta: null,
+          ttl: null,
+          critical: false,
+        };
+        if (value === null || prev === null || !isNumber(months) || months <= 0) {
+          return row;
+        }
+        row.delta = (value - prev) / months;
+        if (row.delta < 0) {
+          // 枯渇した月は value が 0 で届く
+          row.ttl = value <= 0 ? 0 : value / -row.delta;
+          row.critical = row.ttl < TTL_ALERT_MONTHS;
+        }
+        return row;
+      }
+
+      function buildBody(body, months) {
+        var id = textOrNull(body.id);
+        var power = body.power && typeof body.power === 'object' ? body.power : {};
+        var stock = Array.isArray(body.stock) ? body.stock : [];
+        var rows = [];
+        stock.forEach(function (resource) {
+          if (resource && typeof resource === 'object') {
+            rows.push(analyze(resource, months));
+          }
+        });
+        return {
+          id: id,
+          name: textOrNull(body.name) || id || '?',
+          type: textOrNull(body.type),
+          population: numberOrNull(body.population),
+          power: {
+            production: numberOrNull(power.production),
+            consumption: numberOrNull(power.consumption),
+            stored: numberOrNull(power.stored),
+            capacity: numberOrNull(power.capacity),
+          },
+          rows: rows,
+        };
+      }
+
+      /**
+       * プラグインの JSON から，画面に出す内容を組み立てる．
+       * state は unsupported（読めない形式）/ waiting（未採取）/ empty（天体なし）/ ok．
+       */
+      function buildView(payload) {
+        var view = {
+          state: 'unsupported',
+          schema: null,
+          plugin: null,
+          gameDate: null,
+          prevGameDate: null,
+          months: null,
+          bodies: [],
+          shortages: [],
+        };
+        if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+          return view;
+        }
+        view.schema = numberOrNull(payload.schema);
+        view.plugin = textOrNull(payload.plugin);
+        if (view.schema !== SUPPORTED_SCHEMA) {
+          return view;
+        }
+        if (payload.status !== 'ok') {
+          view.state = 'waiting';
+          return view;
+        }
+
+        view.gameDate = parseDate(payload.gameDate) ? payload.gameDate : null;
+        view.prevGameDate = parseDate(payload.prevGameDate) ? payload.prevGameDate : null;
+        view.months = monthsBetween(view.prevGameDate, view.gameDate);
+
+        var bodies = Array.isArray(payload.bodies) ? payload.bodies : [];
+        bodies.forEach(function (body) {
+          if (body && typeof body === 'object') {
+            view.bodies.push(buildBody(body, view.months));
+          }
+        });
+        view.bodies.forEach(function (body) {
+          body.rows.forEach(function (row) {
+            if (row.critical) {
+              view.shortages.push({
+                bodyId: body.id,
+                bodyName: body.name,
+                id: row.id,
+                name: row.name,
+                value: row.value,
+                delta: row.delta,
+                ttl: row.ttl,
+              });
+            }
+          });
+        });
+        // 差し迫っている順．同じ月数なら天体の並びのまま（sort は安定）
+        view.shortages.sort(function (a, b) {
+          return a.ttl - b.ttl;
+        });
+
+        view.state = view.bodies.length > 0 ? 'ok' : 'empty';
+        return view;
+      }
+
+      function formatNumber(value, locale, options) {
+        try {
+          return new Intl.NumberFormat(locale, options).format(value);
+        } catch (error) {
+          // 知らないロケールのときは実行環境の既定で出す
+          return new Intl.NumberFormat(undefined, options).format(value);
+        }
+      }
+
+      /** 量．桁区切りつきで小数 2 桁まで． */
+      function formatAmount(value, locale) {
+        if (!isNumber(value)) {
+          return null;
+        }
+        return formatNumber(value, locale, { maximumFractionDigits: 2 });
+      }
+
+      /** 前月比．増減が分かるよう符号を付ける． */
+      function formatDelta(value, locale) {
+        if (!isNumber(value)) {
+          return null;
+        }
+        return formatNumber(value, locale, { maximumFractionDigits: 2, signDisplay: 'exceptZero' });
+      }
+
+      /** 尽きるまでの月数．残りを多く見せないよう切り捨てる． */
+      function formatTtl(value, locale) {
+        if (!isNumber(value)) {
+          return null;
+        }
+        if (value >= 1000) {
+          return '999+';
+        }
+        if (value >= 10) {
+          return formatNumber(Math.floor(value), locale, { maximumFractionDigits: 0 });
+        }
+        return formatNumber(Math.floor(value * 10) / 10, locale, {
+          minimumFractionDigits: 1,
+          maximumFractionDigits: 1,
+        });
+      }
+
+      /** yyyy-MM-dd を，その言語の日付の書き方に直す．読めなければ null． */
+      function formatDate(text, locale) {
+        var date = parseDate(text);
+        if (!date) {
+          return null;
+        }
+        var value = new Date(Date.UTC(date.year, date.month - 1, date.day));
+        var options = { dateStyle: 'long', timeZone: 'UTC' };
+        try {
+          return new Intl.DateTimeFormat(locale, options).format(value);
+        } catch (error) {
+          return new Intl.DateTimeFormat(undefined, options).format(value);
+        }
+      }
+
+      return {
+        SUPPORTED_SCHEMA: SUPPORTED_SCHEMA,
+        TTL_ALERT_MONTHS: TTL_ALERT_MONTHS,
+        monthsBetween: monthsBetween,
+        analyze: analyze,
+        buildView: buildView,
+        formatAmount: formatAmount,
+        formatDelta: formatDelta,
+        formatTtl: formatTtl,
+        formatDate: formatDate,
+      };
+    })();
+  </script>
+
+  <script>
+    // 表示とポーリング．
+    // ゲーム由来の文字列（天体名・資源名）は必ず textContent で入れる（innerHTML は使わない）．
+    (function () {
+      'use strict';
+
+      var logic = TelemetryLogic;
+
+      var POLL_MS = 2000;
+      var TIMEOUT_MS = 1500;
+      var DEFAULT_PORT = 8765;
+      var LOCALE = 'ja-JP';
+
+      // 画面の文言はここに集める．{0} {1} は埋め込む値
+      var TEXT = {
+        linkConnecting: '接続しています',
+        linkOnline: '接続中',
+        linkOffline: '切断',
+        periodMonth: '前月比は {0} からの増減です．',
+        periodScaled: '前回の記録（{0}）から {1} か月あいているため，前月比は 1 か月あたりに換算しています．',
+        periodFirst: 'ゲーム内で 1 か月進むと，前月比と尽きるまでの月数が出ます．',
+        stale: 'ゲームとの接続が切れました．最後に受け取った内容を表示しています．',
+        shortageTitle: '12 か月以内に尽きる資源',
+        shortageNone: '12 か月以内に尽きる資源はありません．',
+        monthsUnit: 'か月',
+        bodiesTitle: '天体ごとの在庫',
+        population: '人口',
+        production: '発電',
+        consumption: '消費（最大）',
+        stored: '蓄電',
+        colResource: '資源',
+        colAmount: '残量',
+        colDelta: '前月比',
+        colTtl: '尽きるまで',
+        unknown: '不明',
+        blank: '—',
+        depleted: '枯渇',
+        noStock: '在庫はありません．',
+        connectingTitle: 'ゲームに接続しています',
+        offlineTitle: 'ゲームに接続できません',
+        offlineSteps: [
+          'Solar Expanse を起動してください．',
+          'SolarExpanse-Telemetry が BepInEx のプラグインとして入っているか確かめてください．',
+          'プラグインのポートを変えている場合は，このページのアドレスの末尾に ?port=番号 を付けて開き直してください．',
+        ],
+        waitingTitle: 'セーブデータをロードすると表示されます',
+        waitingBody: 'ゲームは起動しています．プレイを始めると，各天体の在庫がここに出ます．',
+        emptyTitle: '表示できる天体がありません',
+        emptyBody: '施設・人・在庫のいずれかがある天体が出ます．',
+        unsupportedTitle: 'このページでは表示できない形式です',
+        unsupportedBody: 'プラグインとこのページの版が合っていません．同じ配布物に入っている index.html を開いてください．',
+        foot: '接続先 {0}',
+        footPlugin: '接続先 {0}　プラグイン {1}',
+        types: {
+          Planet: '惑星',
+          Moons: '衛星',
+          Asteroid: '小惑星',
+          Comet: '彗星',
+          DwarfPlanet: '準惑星',
+          Protoplanet: '原始惑星',
+          Belt: '小惑星帯',
+          Orbit: '軌道',
+          SolarOrbit: '太陽周回軌道',
+          Spacecraft: '宇宙船',
+        },
+      };
+
+      function fill(template) {
+        var values = Array.prototype.slice.call(arguments, 1);
+        return template.replace(/\{(\d)\}/g, function (whole, index) {
+          return values[Number(index)];
+        });
+      }
+
+      function readPort() {
+        var text = new URLSearchParams(window.location.search).get('port');
+        if (text && /^\d{1,5}$/.test(text)) {
+          var port = Number(text);
+          if (port >= 1 && port <= 65535) {
+            return port;
+          }
+        }
+        return DEFAULT_PORT;
+      }
+
+      var endpoint = 'http://localhost:' + readPort() + '/api/telemetry';
+
+      var linkNode = document.getElementById('link');
+      var dateNode = document.getElementById('date');
+      var periodNode = document.getElementById('period');
+      var staleNode = document.getElementById('stale');
+      var contentNode = document.getElementById('content');
+      var footNode = document.getElementById('foot');
+
+      // connecting（最初の応答待ち）/ online / offline
+      var link = 'connecting';
+      var lastRaw = null;
+      var view = null;
+      var busy = false;
+
+      function el(tag, className, text) {
+        var node = document.createElement(tag);
+        if (className) {
+          node.className = className;
+        }
+        if (text !== undefined && text !== null) {
+          node.textContent = text;
+        }
+        return node;
+      }
+
+      function setText(node, text) {
+        node.hidden = !text;
+        node.textContent = text || '';
+      }
+
+      // ---- 描画 ----
+
+      function renderNotice(title, body, steps) {
+        var box = el('section', 'notice');
+        box.appendChild(el('h2', null, title));
+        if (body) {
+          box.appendChild(el('p', null, body));
+        }
+        if (steps) {
+          var list = el('ul');
+          steps.forEach(function (step) {
+            list.appendChild(el('li', null, step));
+          });
+          box.appendChild(list);
+        }
+        return box;
+      }
+
+      function renderShortages(current) {
+        if (current.months === null) {
+          // 前月比がまだ無いので，尽きるかどうかは言えない
+          return null;
+        }
+        var box = el('section', 'shortage');
+        if (current.shortages.length === 0) {
+          box.appendChild(el('p', 'shortage-none', TEXT.shortageNone));
+          return box;
+        }
+        box.appendChild(el('h2', null, TEXT.shortageTitle));
+        var list = el('ol');
+        current.shortages.forEach(function (item) {
+          var line = el('li');
+
+          var months = el('span', 'months');
+          if (item.ttl <= 0) {
+            months.appendChild(el('b', null, TEXT.depleted));
+          } else {
+            months.appendChild(el('b', null, logic.formatTtl(item.ttl, LOCALE)));
+            months.appendChild(document.createTextNode(' ' + TEXT.monthsUnit));
+          }
+          line.appendChild(months);
+
+          var gauge = el('span', 'gauge');
+          gauge.setAttribute('aria-hidden', 'true');
+          var bar = el('span');
+          var ratio = Math.max(0, Math.min(1, item.ttl / logic.TTL_ALERT_MONTHS));
+          bar.style.setProperty('--fill', (ratio * 100).toFixed(1) + '%');
+          gauge.appendChild(bar);
+          line.appendChild(gauge);
+
+          var what = el('span', 'what', item.name);
+          what.appendChild(el('span', 'where', item.bodyName));
+          line.appendChild(what);
+
+          list.appendChild(line);
+        });
+        box.appendChild(list);
+        return box;
+      }
+
+      function vital(label, text) {
+        var pair = el('div');
+        pair.appendChild(el('dt', null, label));
+        pair.appendChild(el('dd', null, text === null ? TEXT.blank : text));
+        return pair;
+      }
+
+      function storedText(power) {
+        var stored = logic.formatAmount(power.stored, LOCALE);
+        var capacity = logic.formatAmount(power.capacity, LOCALE);
+        if (stored === null) {
+          return null;
+        }
+        return capacity === null ? stored : stored + ' / ' + capacity;
+      }
+
+      /** 表のセル．値が無ければ「—」を薄く出す． */
+      function cell(className, text) {
+        var node = el('td', className, text === null ? TEXT.blank : text);
+        if (text === null) {
+          node.classList.add('blank');
+        }
+        return node;
+      }
+
+      function renderRow(row) {
+        var line = el('tr', row.critical ? 'alert' : null);
+        var name = el('th', null, row.name);
+        name.scope = 'row';
+        line.appendChild(name);
+
+        var amount = logic.formatAmount(row.value, LOCALE);
+        line.appendChild(amount === null ? el('td', 'blank', TEXT.unknown) : el('td', null, amount));
+
+        // 増えた行は色を付け，変化なしは薄くして，動きのある行を見つけやすくする
+        var deltaClass = row.delta === null ? null : row.delta > 0 ? 'gain' : row.delta === 0 ? 'blank' : null;
+        line.appendChild(cell(deltaClass, logic.formatDelta(row.delta, LOCALE)));
+
+        var ttl = null;
+        if (row.ttl !== null) {
+          ttl = row.ttl <= 0 ? TEXT.depleted : logic.formatTtl(row.ttl, LOCALE) + ' ' + TEXT.monthsUnit;
+        }
+        line.appendChild(cell('ttl', ttl));
+        return line;
+      }
+
+      function renderBody(body) {
+        var box = el('article', 'body');
+
+        var title = el('h3', null, body.name);
+        if (body.type) {
+          title.appendChild(el('span', 'kind', TEXT.types[body.type] || body.type));
+        }
+        box.appendChild(title);
+
+        var vitals = el('dl', 'vitals');
+        vitals.appendChild(vital(TEXT.population, logic.formatAmount(body.population, LOCALE)));
+        vitals.appendChild(vital(TEXT.production, logic.formatAmount(body.power.production, LOCALE)));
+        vitals.appendChild(vital(TEXT.consumption, logic.formatAmount(body.power.consumption, LOCALE)));
+        vitals.appendChild(vital(TEXT.stored, storedText(body.power)));
+        box.appendChild(vitals);
+
+        if (body.rows.length === 0) {
+          box.appendChild(el('p', 'no-stock', TEXT.noStock));
+          return box;
+        }
+
+        var table = el('table');
+        var head = el('tr');
+        [TEXT.colResource, TEXT.colAmount, TEXT.colDelta, TEXT.colTtl].forEach(function (label) {
+          var th = el('th', null, label);
+          th.scope = 'col';
+          head.appendChild(th);
+        });
+        var thead = el('thead');
+        thead.appendChild(head);
+        table.appendChild(thead);
+
+        var tbody = el('tbody');
+        body.rows.forEach(function (row) {
+          tbody.appendChild(renderRow(row));
+        });
+        table.appendChild(tbody);
+        box.appendChild(table);
+        return box;
+      }
+
+      function periodText(current) {
+        if (current.months === null) {
+          return TEXT.periodFirst;
+        }
+        var prevDate = logic.formatDate(current.prevGameDate, LOCALE);
+        if (Math.abs(current.months - 1) < 0.005) {
+          return fill(TEXT.periodMonth, prevDate);
+        }
+        var months = current.months.toLocaleString(LOCALE, { maximumFractionDigits: 1 });
+        return fill(TEXT.periodScaled, prevDate, months);
+      }
+
+      function render() {
+        linkNode.dataset.state = link;
+        linkNode.textContent = link === 'online' ? TEXT.linkOnline
+          : link === 'offline' ? TEXT.linkOffline
+          : TEXT.linkConnecting;
+        footNode.textContent = view && view.plugin
+          ? fill(TEXT.footPlugin, endpoint, view.plugin)
+          : fill(TEXT.foot, endpoint);
+
+        var hasData = view !== null && view.state === 'ok';
+        var stale = link === 'offline' && hasData;
+        setText(staleNode, stale ? TEXT.stale : null);
+        contentNode.dataset.stale = stale ? 'true' : 'false';
+        setText(dateNode, hasData ? logic.formatDate(view.gameDate, LOCALE) : null);
+        setText(periodNode, hasData ? periodText(view) : null);
+
+        var parts = [];
+        if (hasData) {
+          var shortages = renderShortages(view);
+          if (shortages) {
+            parts.push(shortages);
+          }
+          parts.push(el('h2', 'bodies-title', TEXT.bodiesTitle));
+          var bodies = el('div', 'bodies');
+          view.bodies.forEach(function (body) {
+            bodies.appendChild(renderBody(body));
+          });
+          parts.push(bodies);
+        } else if (link === 'offline') {
+          parts.push(renderNotice(TEXT.offlineTitle, null, TEXT.offlineSteps));
+        } else if (view === null) {
+          parts.push(renderNotice(TEXT.connectingTitle, null, null));
+        } else if (view.state === 'waiting') {
+          parts.push(renderNotice(TEXT.waitingTitle, TEXT.waitingBody, null));
+        } else if (view.state === 'empty') {
+          parts.push(renderNotice(TEXT.emptyTitle, TEXT.emptyBody, null));
+        } else {
+          parts.push(renderNotice(TEXT.unsupportedTitle, TEXT.unsupportedBody, null));
+        }
+        contentNode.replaceChildren.apply(contentNode, parts);
+      }
+
+      // ---- ポーリング ----
+
+      function accept(raw) {
+        if (raw === lastRaw && link === 'online') {
+          // 内容が同じなら描き直さない（ゲーム内で月が進むまで変わらない）
+          return;
+        }
+        var payload = null;
+        try {
+          payload = JSON.parse(raw);
+        } catch (error) {
+          payload = null;
+        }
+        lastRaw = raw;
+        view = logic.buildView(payload);
+        link = 'online';
+        render();
+      }
+
+      function lose() {
+        if (link === 'offline') {
+          return;
+        }
+        link = 'offline';
+        render();
+      }
+
+      function poll() {
+        if (busy) {
+          return;
+        }
+        busy = true;
+        var controller = new AbortController();
+        var timer = setTimeout(function () {
+          controller.abort();
+        }, TIMEOUT_MS);
+        fetch(endpoint, { cache: 'no-store', signal: controller.signal })
+          .then(function (response) {
+            if (!response.ok) {
+              throw new Error('HTTP ' + response.status);
+            }
+            return response.text();
+          })
+          .then(accept, lose)
+          // 描画で例外が出ても，次のポーリングは止めない
+          .finally(function () {
+            clearTimeout(timer);
+            busy = false;
+          });
+      }
+
+      render();
+      poll();
+      setInterval(poll, POLL_MS);
+    })();
+  </script>
+</body>
+</html>

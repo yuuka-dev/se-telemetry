@@ -27,3 +27,4 @@
 - DLL 解析の結果（月次 Tick・天体一覧・資源／人口／電力・言語の取得元）: [docs/dll-analysis.md](docs/dll-analysis.md)
 - 配信する JSON の仕様（WebUI はこれだけを見る）: [docs/telemetry-api.md](docs/telemetry-api.md)
 - テストは `dotnet test tests/SolarExpanseTelemetry.Tests`．Unity / BepInEx に依存しない `Telemetry/` と `Http/` だけが対象で，ゲーム本体が無くても動く
+- WebUI のテストは `node --test tests/webui/telemetry-logic.test.mjs`（npm の依存なし）．`webui/index.html` のうち，計算だけを置いた `<script id="telemetry-logic">` が対象．DOM に触る処理はそこに書かない
