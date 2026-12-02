@@ -102,6 +102,8 @@ namespace SolarExpanseTelemetry.Telemetry
                     AppendNumber(sb, resource.Value);
                     sb.Append(",\"prev\":");
                     AppendNumber(sb, resource.Prev);
+                    sb.Append(",\"oneOff\":");
+                    AppendNumber(sb, resource.OneOff);
                     sb.Append('}');
                 }
             }
