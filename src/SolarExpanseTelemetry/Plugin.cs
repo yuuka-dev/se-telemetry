@@ -16,7 +16,8 @@ namespace SolarExpanseTelemetry
     ///
     /// スレッドの分担:
     /// - メインスレッド: ゲームのオブジェクトを読み，JSON 文字列を作って <see cref="_latestJson"/> に代入する．
-    /// - HTTP スレッド: <see cref="_latestJson"/> を読んで返すだけ．Unity のオブジェクトには触らない．
+    ///   同じ JSON を履歴（<see cref="_samples"/>）にも足す．
+    /// - HTTP スレッド: <see cref="_latestJson"/> と履歴を読んで返すだけ．Unity のオブジェクトには触らない．
     /// </summary>
     [BepInPlugin(PluginGuid, PluginName, PluginVersion)]
     public class Plugin : BaseUnityPlugin
@@ -43,6 +44,12 @@ namespace SolarExpanseTelemetry
 
         private readonly SnapshotHistory _history = new SnapshotHistory();
 
+        /// <summary>
+        /// これまでに配信したテレメトリ（/api/history で返す履歴）．
+        /// Awake で作り，以後は差し替えない．メモリの上にだけ持ち，セーブデータには書かない．
+        /// </summary>
+        private SampleLog _samples;
+
         /// <summary>建設費などの一時的な出入り．前回の採取から今回までのぶんを貯める．</summary>
         private readonly OneOffLedger _oneOff = new OneOffLedger();
 
@@ -64,7 +71,16 @@ namespace SolarExpanseTelemetry
                 DefaultPort,
                 "テレメトリを配信するローカル HTTP サーバーのポート番号．変更した場合は WebUI 側の接続先も合わせること．");
 
+            ConfigEntry<int> historyCapacity = Config.Bind(
+                "History",
+                "Capacity",
+                SampleLog.DefaultCapacity,
+                "グラフ用に覚えておく記録の件数の上限（ゲーム内の 1 か月で 1 件）．超えたぶんは古いものから捨てる．"
+                + "記録はメモリの上にだけ持ち，ゲームを閉じると消える．"
+                + $"指定できるのは {SampleLog.MinCapacity}〜{SampleLog.MaxCapacity}．");
+
             _waitingJson = TelemetryJsonWriter.WriteWaiting(PluginVersion);
+            _samples = new SampleLog(historyCapacity.Value, PluginVersion);
 
             // ここから先はどこで失敗しても，HTTP サーバーの起動までは進める（待機中の JSON は返せる）
             try
@@ -127,7 +143,8 @@ namespace SolarExpanseTelemetry
             _server = new TelemetryHttpServer(
                 port.Value,
                 () => _latestJson ?? _waitingJson,
-                message => Logger.LogError(message));
+                message => Logger.LogError(message),
+                (session, since) => _samples.BuildResponse(session, since));
             try
             {
                 _server.Start();
@@ -214,6 +231,8 @@ namespace SolarExpanseTelemetry
                 _latestJson = null;
                 // 前のセーブで貯めたぶんと，ロード中の出入りは数えない
                 _oneOff.Clear();
+                // 別のセーブの記録がグラフに混ざらないよう，履歴も最初からにする
+                _samples.Clear();
             }
 
             Stopwatch stopwatch = Stopwatch.StartNew();
@@ -234,7 +253,10 @@ namespace SolarExpanseTelemetry
             // （値はスナップショットに写してある）．このあとの JSON 化で失敗しても，期間はずれない．
             // 上で配信を見送ったとき（天体が空）は空にせず，やり直しの採取に持ち越す
             _oneOff.Clear();
-            _latestJson = TelemetryJsonWriter.Write(snapshot, PluginVersion);
+            string json = TelemetryJsonWriter.Write(snapshot, PluginVersion);
+            _latestJson = json;
+            // 配信した内容をそのまま履歴にも残す
+            _samples.Append(snapshot.Sequence, snapshot.GameDate, json);
             stopwatch.Stop();
 
             if (!_firstCaptureLogged && !empty)

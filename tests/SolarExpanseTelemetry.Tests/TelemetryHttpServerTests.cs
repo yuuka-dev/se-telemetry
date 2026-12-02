@@ -242,6 +242,132 @@ namespace SolarExpanseTelemetry.Tests
             Assert.True(errors.IsEmpty);
         }
 
+        private static byte[] Utf8(string text)
+        {
+            return Encoding.UTF8.GetBytes(text);
+        }
+
+        [Fact]
+        public void 履歴は断片をつないで返す()
+        {
+            int port = FreePort();
+            Func<string, long?, byte[][]> history = (session, since) => new[]
+            {
+                Utf8("{\"samples\":["),
+                Utf8("{\"name\":\"地球\"}"),
+                Utf8(","),
+                Utf8("{\"name\":\"月\"}"),
+                Utf8("]}"),
+            };
+            using (var server = new TelemetryHttpServer(port, () => "{}", null, history))
+            {
+                server.Start();
+
+                using (HttpWebResponse response = Send("GET", "http://localhost:" + port + "/api/history"))
+                {
+                    Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+                    Assert.Equal("*", response.Headers["Access-Control-Allow-Origin"]);
+                    Assert.Equal("no-store", response.Headers["Cache-Control"]);
+                    Assert.StartsWith("application/json", response.ContentType);
+                    Assert.Contains("utf-8", response.ContentType);
+                    Assert.Equal("{\"samples\":[{\"name\":\"地球\"},{\"name\":\"月\"}]}", ReadBody(response));
+                }
+            }
+        }
+
+        [Theory]
+        [InlineData("", null, null)]
+        [InlineData("?since=12", null, 12L)]
+        [InlineData("?session=abc&since=0", "abc", 0L)]
+        [InlineData("?session=a%20b", "a b", null)]
+        // 数として読めない since は，指定が無いものとして扱う（全件を返すことになる）
+        [InlineData("?session=abc&since=x", "abc", null)]
+        [InlineData("?session=abc&since=-1", "abc", null)]
+        [InlineData("?session=abc&since=", "abc", null)]
+        [InlineData("?session=abc&since=99999999999999999999", "abc", null)]
+        public void 履歴の問い合わせの条件を提供元に渡す(string query, string expectedSession, long? expectedSince)
+        {
+            int port = FreePort();
+            string gotSession = "(呼ばれていない)";
+            long? gotSince = -999;
+            Func<string, long?, byte[][]> history = (session, since) =>
+            {
+                gotSession = session;
+                gotSince = since;
+                return new[] { Utf8("{}") };
+            };
+            using (var server = new TelemetryHttpServer(port, () => "{}", null, history))
+            {
+                server.Start();
+
+                using (HttpWebResponse response = Send("GET", "http://localhost:" + port + "/api/history" + query))
+                {
+                    Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+                }
+            }
+
+            Assert.Equal(expectedSession, gotSession);
+            Assert.Equal(expectedSince, gotSince);
+        }
+
+        [Fact]
+        public void 履歴の提供元が無ければ404を返す()
+        {
+            int port = FreePort();
+            using (var server = new TelemetryHttpServer(port, () => "{}"))
+            {
+                server.Start();
+
+                using (HttpWebResponse response = Send("GET", "http://localhost:" + port + "/api/history"))
+                {
+                    Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
+                }
+            }
+        }
+
+        [Fact]
+        public void 履歴の提供元が例外を投げても500を返して動き続ける()
+        {
+            int port = FreePort();
+            var errors = new List<string>();
+            Func<string, long?, byte[][]> history = (session, since) =>
+            {
+                throw new InvalidOperationException("boom");
+            };
+            using (var server = new TelemetryHttpServer(port, () => "{\"ok\":true}", errors.Add, history))
+            {
+                server.Start();
+
+                using (HttpWebResponse failed = Send("GET", "http://localhost:" + port + "/api/history"))
+                {
+                    Assert.Equal(HttpStatusCode.InternalServerError, failed.StatusCode);
+                }
+                Assert.NotEmpty(errors);
+
+                using (HttpWebResponse telemetry = Send("GET", "http://localhost:" + port + "/api/telemetry"))
+                {
+                    Assert.Equal(HttpStatusCode.OK, telemetry.StatusCode);
+                }
+            }
+        }
+
+        [Fact]
+        public void 履歴はGET以外を受け付けない()
+        {
+            int port = FreePort();
+            Func<string, long?, byte[][]> history = (session, since) => new[] { Utf8("{}") };
+            using (var server = new TelemetryHttpServer(port, () => "{}", null, history))
+            {
+                server.Start();
+
+                // 読み取り専用．書き込みの操作は持たせない
+                using (HttpWebResponse response = Send("DELETE", "http://localhost:" + port + "/api/history"))
+                {
+                    Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
+                }
+            }
+        }
+
         [Fact]
         public void Startを二度呼んでも問題ない()
         {
