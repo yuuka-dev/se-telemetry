@@ -126,10 +126,19 @@ dotnet ilspycmd -p -o decompiled -r $m "$m\Assembly-CSharp.dll"
 2. **「リソース残量」が指すもの．** 会社の在庫（`ObjectInfoData.ListRowResourcesData`）と天体の埋蔵量（`ObjectInfo.ListRowResourcesData`）の 2 つがある．TTL の式（現在庫 ÷ |ΔR|）からは前者と読める．
 3. **ΔR をどこで計算するか．** WebUI は最新の JSON しか受け取らないので，月の途中で開くと前月の値が無い．プラグイン側で前月値（または差分）を JSON に入れる必要がある．
 
-## 6. 未確認のこと
+## 6. 実機で確かめたこと（2026-12-02）
+
+- **月次 Tick はカレンダーの月初ではない．** セーブをロードした時点のゲーム内日付から 1 か月ごとに来る（2051-08-20 にロードすると，最初の Tick は 2051-09-20）．ゲームはロード時に `nextMonth` を「現在日時 + 1 か月」に設定し直す．
+- **`LEManager.CurrentLocSet` は `jp-JP` のような形式を返す**（日本語の場合）．`ELanguage` の `jp` とは表記が違う．
+- **`allObjectInfos` には軌道も含まれる．** `地球 [軌道]` や `地球 宇宙ステーション 1` が，種類 `Orbit` として取れる．
+- **在庫の一覧には「エネルギー」（`id_resource_energy`）と「人間」（`id_resource_human`）も 1 行として入っている．** 値はそれぞれ蓄電量・人口と同じ．重複するので，プラグインは在庫からこの 2 つを外している（`Telemetry/StockFilter.cs`）．
+- **`CurrentCrew` や在庫の値は，ゲーム画面の表示とほぼ一致する．**
+- **全天体の読み取りは 7 ms で終わる**（拠点のある天体が 9 個のセーブで計測）．
+
+## 7. 未確認のこと
 
 - `ObjectInfoData` が「拠点のある天体だけ」に作られるのか，全天体・全会社ぶん作られるのか．
-- `CurrentCrew` がゲーム画面の人口表示と一致するか．
-- `LEManager.CurrentLocSet` が返す値と `ELanguage` の対応（`jp` と `ja-JP` など）．
+- `LEManager.CurrentLocSet` が日本語以外の言語で返す値．
 - セーブのロード時に `TimeController` / `ObjectInfoManager` が作り直されるかどうか．
-- `ObjectInfoData.ListRowResourcesData` の getter は，セーブ用に縮めたリストを元に戻す処理を含む．メインスレッドから読むぶんには問題ない見込みだが，実機では未確認．
+- `ObjectInfoData.ListRowResourcesData` の getter は，セーブ用に縮めたリストを元に戻す処理を含む．ゲーム自身も毎日の処理（`ObjectInfo.OnEachDayUpdateStorageAndDepositsBalance`）で全天体ぶんこの getter を呼んでいるので，プラグインが読んでも状態は変わらない見込み．実機では未確認．
+- 天体の ID には `ObjectInfo.id`（public フィールド `int`，初期値 -1）を使っている．セーブをまたいで変わらないかは未確認．

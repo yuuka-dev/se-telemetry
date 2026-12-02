@@ -1,0 +1,31 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net472</TargetFramework>
+    <RootNamespace>SolarExpanseTelemetry.Tests</RootNamespace>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+  <!--
+    Unity / BepInEx に依存しない部分（Telemetry と Http）だけを，ソースのまま取り込んでテストする．
+    プラグイン本体のプロジェクトを参照しないのは，ゲーム本体が無い環境（CI など）でもテストを動かせるようにするため．
+  -->
+  <ItemGroup>
+    <Compile Include="..\..\src\SolarExpanseTelemetry\Telemetry\*.cs" LinkBase="Telemetry" />
+    <Compile Include="..\..\src\SolarExpanseTelemetry\Http\*.cs" LinkBase="Http" />
+  </ItemGroup>
+
+  <!-- 生成した JSON が妥当かを確かめるために，.NET Framework 標準の JavaScriptSerializer を使う -->
+  <ItemGroup>
+    <Reference Include="System.Web.Extensions" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="18.12.0" />
+    <PackageReference Include="xunit" Version="2.9.3" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="4.0.1">
+      <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
+      <PrivateAssets>all</PrivateAssets>
+    </PackageReference>
+  </ItemGroup>
+
+</Project>
