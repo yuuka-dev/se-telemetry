@@ -75,8 +75,8 @@ namespace SolarExpanseTelemetry.Telemetry
         /// <summary>ゲームの表示言語での資源名．</summary>
         public string Name;
 
-        /// <summary>現在の量．</summary>
-        public double Value;
+        /// <summary>現在の量．読み取れなければ null（ゼロと区別するため）．</summary>
+        public double? Value;
 
         /// <summary>前回採取したときの量．前回値が無ければ null．</summary>
         public double? Prev;

@@ -19,9 +19,13 @@ namespace SolarExpanseTelemetry.Http
         private readonly Func<string> _jsonProvider;
         private readonly Action<string> _logError;
 
+        /// <summary>_listener と _thread を守るロック．Start / Stop と HTTP スレッドの両方から触るため．</summary>
+        private readonly object _gate = new object();
+
+        /// <summary>待ち受け中のリスナー．null なら止まっている．</summary>
         private HttpListener _listener;
+
         private Thread _thread;
-        private volatile bool _running;
 
         /// <param name="port">待ち受けるポート番号．</param>
         /// <param name="jsonProvider">最新の JSON 文字列を返すデリゲート．HTTP スレッドから呼ばれる．</param>
@@ -37,79 +41,63 @@ namespace SolarExpanseTelemetry.Http
             _logError = logError;
         }
 
+        /// <summary>待ち受け中か．待ち受けが想定外に止まった場合も false になる．</summary>
+        public bool IsRunning
+        {
+            get
+            {
+                lock (_gate)
+                {
+                    return _listener != null;
+                }
+            }
+        }
+
         /// <summary>
         /// 待ち受けを始める．すでに動いていれば何もしない．
-        /// ポートが使用中などで始められないときは例外を投げる．
+        /// ポートが使用中などで始められないときは例外を投げる．止まったあとに呼べば起動し直せる．
         /// </summary>
         public void Start()
         {
-            if (_listener != null)
+            lock (_gate)
             {
-                return;
-            }
-
-            // ブラウザが localhost と 127.0.0.1 のどちらで来ても応えられるよう，両方で待ち受ける
-            HttpListener listener = CreateListener(includeLoopbackAddress: true);
-            try
-            {
-                listener.Start();
-            }
-            catch (Exception ex)
-            {
-                // 失敗したリスナーは必ず閉じる（閉じないとソケットが残る）
-                listener.Close();
-                if (!(ex is HttpListenerException))
+                if (_listener != null)
                 {
-                    throw;
+                    return;
                 }
 
-                // 127.0.0.1 の登録に管理者権限が要る環境がある．その場合は localhost だけで待ち受ける．
-                // ポートが使用中のときはこちらも失敗し，例外が呼び出し側に伝わる
-                listener = CreateListener(includeLoopbackAddress: false);
-                try
+                HttpListener listener = StartListener();
+                _listener = listener;
+                _thread = new Thread(() => Loop(listener))
                 {
-                    listener.Start();
-                }
-                catch (Exception)
-                {
-                    listener.Close();
-                    throw;
-                }
+                    IsBackground = true,
+                    Name = "SolarExpanseTelemetry HTTP",
+                };
+                _thread.Start();
             }
-
-            _listener = listener;
-            _running = true;
-            _thread = new Thread(Loop)
-            {
-                IsBackground = true,
-                Name = "SolarExpanseTelemetry HTTP",
-            };
-            _thread.Start();
         }
 
         /// <summary>待ち受けをやめてポートを解放する．動いていなければ何もしない．</summary>
         public void Stop()
         {
-            HttpListener listener = _listener;
+            HttpListener listener;
+            Thread thread;
+            lock (_gate)
+            {
+                listener = _listener;
+                thread = _thread;
+                _listener = null;
+                _thread = null;
+            }
             if (listener == null)
             {
                 return;
             }
 
-            _running = false;
-            _listener = null;
-            try
-            {
-                // 閉じると，待機中の GetContext が例外で抜けてスレッドが終わる
-                listener.Close();
-            }
-            catch (Exception)
-            {
-                // すでに閉じられている場合は何もしなくてよい
-            }
+            // 閉じると，待機中の GetContext が例外で抜けてスレッドが終わる
+            CloseQuietly(listener);
 
-            Thread thread = _thread;
-            _thread = null;
+            // ロックの外で待つ（HTTP スレッドが終了処理でロックを取りに来ても詰まらないように）
             if (thread != null && thread != Thread.CurrentThread)
             {
                 thread.Join(1000);
@@ -119,6 +107,40 @@ namespace SolarExpanseTelemetry.Http
         public void Dispose()
         {
             Stop();
+        }
+
+        private HttpListener StartListener()
+        {
+            // ブラウザが localhost と 127.0.0.1 のどちらで来ても応えられるよう，両方で待ち受ける
+            HttpListener listener = CreateListener(includeLoopbackAddress: true);
+            try
+            {
+                listener.Start();
+                return listener;
+            }
+            catch (Exception ex)
+            {
+                // 失敗したリスナーは必ず閉じる（閉じないとソケットが残る）
+                CloseQuietly(listener);
+                if (!(ex is HttpListenerException))
+                {
+                    throw;
+                }
+            }
+
+            // 127.0.0.1 の登録に管理者権限が要る環境がある．その場合は localhost だけで待ち受ける．
+            // ポートが使用中のときはこちらも失敗し，例外が呼び出し側に伝わる
+            listener = CreateListener(includeLoopbackAddress: false);
+            try
+            {
+                listener.Start();
+                return listener;
+            }
+            catch (Exception)
+            {
+                CloseQuietly(listener);
+                throw;
+            }
         }
 
         private HttpListener CreateListener(bool includeLoopbackAddress)
@@ -132,10 +154,21 @@ namespace SolarExpanseTelemetry.Http
             return listener;
         }
 
-        private void Loop()
+        private static void CloseQuietly(HttpListener listener)
         {
-            HttpListener listener = _listener;
-            while (_running && listener != null)
+            try
+            {
+                listener.Close();
+            }
+            catch (Exception)
+            {
+                // すでに閉じられている場合は何もしなくてよい
+            }
+        }
+
+        private void Loop(HttpListener listener)
+        {
+            while (true)
             {
                 HttpListenerContext context;
                 try
@@ -144,9 +177,21 @@ namespace SolarExpanseTelemetry.Http
                 }
                 catch (Exception ex)
                 {
-                    if (_running)
+                    // Stop で閉じられたのなら _listener はもう別物（null）になっている．
+                    // まだ自分が現役なら想定外の停止なので，Start で起動し直せるよう状態を片付ける
+                    bool unexpected;
+                    lock (_gate)
                     {
-                        // 止めていないのに待ち受けが失敗した．同じ失敗を繰り返さないようループを抜ける
+                        unexpected = ReferenceEquals(_listener, listener);
+                        if (unexpected)
+                        {
+                            _listener = null;
+                            _thread = null;
+                        }
+                    }
+                    if (unexpected)
+                    {
+                        CloseQuietly(listener);
                         Report("HTTP の待ち受けが止まりました: " + ex.Message);
                     }
                     return;
@@ -174,6 +219,8 @@ namespace SolarExpanseTelemetry.Http
                 // その代わり，同じ PC のブラウザで開いている任意のページからも読める．
                 // 返すのはゲームのテレメトリだけで，書き込みの操作は持たせないこと．
                 response.AddHeader("Access-Control-Allow-Origin", "*");
+                // 値は月ごとに変わるので，どの応答もキャッシュさせない
+                response.AddHeader("Cache-Control", "no-store");
 
                 if (request.HttpMethod == "OPTIONS")
                 {
@@ -222,7 +269,6 @@ namespace SolarExpanseTelemetry.Http
             byte[] body = Encoding.UTF8.GetBytes(json);
             response.StatusCode = statusCode;
             response.ContentType = "application/json; charset=utf-8";
-            response.AddHeader("Cache-Control", "no-store");
             response.ContentLength64 = body.Length;
             response.OutputStream.Write(body, 0, body.Length);
         }

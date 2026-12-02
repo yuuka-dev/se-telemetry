@@ -1,9 +1,12 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
 using System.Net;
 using System.Net.Sockets;
+using System.Reflection;
 using System.Text;
+using System.Threading;
 using SolarExpanseTelemetry.Http;
 using Xunit;
 
@@ -59,6 +62,7 @@ namespace SolarExpanseTelemetry.Tests
                 {
                     Assert.Equal(HttpStatusCode.OK, response.StatusCode);
                     Assert.Equal("*", response.Headers["Access-Control-Allow-Origin"]);
+                    Assert.Equal("no-store", response.Headers["Cache-Control"]);
                     Assert.StartsWith("application/json", response.ContentType);
                     Assert.Contains("utf-8", response.ContentType);
                     Assert.Equal(json, ReadBody(response));
@@ -119,6 +123,7 @@ namespace SolarExpanseTelemetry.Tests
                     Assert.Equal(HttpStatusCode.NoContent, response.StatusCode);
                     Assert.Equal("*", response.Headers["Access-Control-Allow-Origin"]);
                     Assert.Contains("GET", response.Headers["Access-Control-Allow-Methods"]);
+                    Assert.Equal("no-store", response.Headers["Cache-Control"]);
                     // 公開サイトからローカルへのアクセスを許すヘッダーは返さない
                     Assert.Null(response.Headers["Access-Control-Allow-Private-Network"]);
                 }
@@ -192,6 +197,49 @@ namespace SolarExpanseTelemetry.Tests
                 // 呼び出し側（プラグイン）がログに出せるよう，黙って失敗しない
                 Assert.ThrowsAny<Exception>(() => second.Start());
             }
+        }
+
+        [Fact]
+        public void 待ち受けが想定外に止まってもStartで復旧できる()
+        {
+            int port = FreePort();
+            var errors = new ConcurrentQueue<string>();
+            using (var server = new TelemetryHttpServer(port, () => "{\"n\":1}", errors.Enqueue))
+            {
+                server.Start();
+                Assert.True(server.IsRunning);
+
+                // 内部のリスナーを外から閉じて，Stop を経ない想定外の停止を再現する
+                FieldInfo field = typeof(TelemetryHttpServer).GetField("_listener", BindingFlags.NonPublic | BindingFlags.Instance);
+                ((HttpListener)field.GetValue(server)).Close();
+
+                // HTTP スレッドが停止に気づき，状態を片付けてエラーを通知するのを待つ
+                Assert.True(SpinWait.SpinUntil(() => !server.IsRunning && !errors.IsEmpty, 5000));
+
+                server.Start();
+
+                Assert.True(server.IsRunning);
+                using (HttpWebResponse response = Send("GET", "http://localhost:" + port + "/api/telemetry"))
+                {
+                    Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+                    Assert.Equal("{\"n\":1}", ReadBody(response));
+                }
+            }
+        }
+
+        [Fact]
+        public void 止めたあとはIsRunningがfalseになる()
+        {
+            int port = FreePort();
+            var errors = new ConcurrentQueue<string>();
+            var server = new TelemetryHttpServer(port, () => "{}", errors.Enqueue);
+            server.Start();
+
+            server.Stop();
+
+            Assert.False(server.IsRunning);
+            // 自分で止めたときはエラーとして通知しない
+            Assert.True(errors.IsEmpty);
         }
 
         [Fact]

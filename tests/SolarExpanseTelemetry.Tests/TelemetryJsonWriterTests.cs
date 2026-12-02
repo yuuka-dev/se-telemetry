@@ -140,6 +140,7 @@ namespace SolarExpanseTelemetry.Tests
             snapshot.Bodies[0].Type = null;
             snapshot.Bodies[0].Population = null;
             snapshot.Bodies[0].Power = new PowerSnapshot();
+            snapshot.Bodies[0].Stock[0].Value = null;
             snapshot.Bodies[0].Stock[0].Prev = null;
 
             Dictionary<string, object> root = Parse(TelemetryJsonWriter.Write(snapshot, "0.1.0"));
@@ -153,7 +154,9 @@ namespace SolarExpanseTelemetry.Tests
             var power = (Dictionary<string, object>)body["power"];
             Assert.Null(power["production"]);
             Assert.Null(power["capacity"]);
-            Assert.Null(((Dictionary<string, object>)((ArrayList)body["stock"])[0])["prev"]);
+            var stock = (Dictionary<string, object>)((ArrayList)body["stock"])[0];
+            Assert.Null(stock["value"]);
+            Assert.Null(stock["prev"]);
         }
 
         [Fact]

@@ -37,12 +37,20 @@ namespace SolarExpanseTelemetry.Telemetry
                 {
                     string key = body.Id + "\n" + resource.Id;
                     resource.Prev = _previous.TryGetValue(key, out double prev) ? prev : (double?)null;
-                    current[key] = resource.Value;
+
+                    if (!resource.Value.HasValue)
+                    {
+                        // 読み取れなかった量をゼロ扱いにすると，本当のゼロと区別できず，一覧からも消えてしまう．
+                        // 読めなかったことが分かるよう null のまま見せ，次回の前回値にはしない
+                        kept.Add(resource);
+                        continue;
+                    }
+                    current[key] = resource.Value.Value;
 
                     // 「ゼロ → ゼロ」と「不明 → ゼロ」は見せても意味が無いので省く．
                     // 「あった → ゼロ」は枯渇した月として 1 回だけ見せる
                     bool hadSome = resource.Prev.HasValue && resource.Prev.Value != 0.0;
-                    if (resource.Value != 0.0 || hadSome)
+                    if (resource.Value.Value != 0.0 || hadSome)
                     {
                         kept.Add(resource);
                     }

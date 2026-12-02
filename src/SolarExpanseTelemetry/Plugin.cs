@@ -46,6 +46,7 @@ namespace SolarExpanseTelemetry
         private Harmony _harmony;
         private TelemetryHttpServer _server;
         private bool _firstCaptureLogged;
+        private bool _serverStartErrorLogged;
         private readonly HashSet<string> _captureErrors = new HashSet<string>();
 
         private void Awake()
@@ -96,19 +97,47 @@ namespace SolarExpanseTelemetry
                 Logger.LogError("月次 Tick へのフックに失敗しました．テレメトリは更新されません: " + ex);
             }
 
+            _server = new TelemetryHttpServer(
+                port.Value,
+                () => _latestJson ?? _waitingJson,
+                message => Logger.LogError(message));
             try
             {
-                _server = new TelemetryHttpServer(
-                    port.Value,
-                    () => _latestJson ?? _waitingJson,
-                    message => Logger.LogError(message));
                 _server.Start();
                 Logger.LogInfo($"HTTP サーバーを起動しました: http://localhost:{port.Value}{TelemetryHttpServer.TelemetryPath}");
             }
             catch (Exception ex)
             {
-                _server = null;
+                // ポートが使用中など．採取のたびに起動し直しを試すので，原因が解消すれば復旧する
+                _serverStartErrorLogged = true;
                 Logger.LogError($"HTTP サーバーを起動できませんでした（ポート {port.Value}）: {ex.Message}");
+            }
+        }
+
+        /// <summary>
+        /// HTTP サーバーが止まっていたら起動し直す．
+        /// 起動時にポートが使えなかった場合と，待ち受けが想定外に止まった場合の両方を拾う．
+        /// </summary>
+        private void EnsureServerRunning()
+        {
+            if (_server == null || _server.IsRunning)
+            {
+                return;
+            }
+            try
+            {
+                _server.Start();
+                _serverStartErrorLogged = false;
+                Logger.LogInfo("HTTP サーバーを起動し直しました．");
+            }
+            catch (Exception ex)
+            {
+                // 採取のたびに試すので，同じ失敗は 1 回だけ出す
+                if (!_serverStartErrorLogged)
+                {
+                    _serverStartErrorLogged = true;
+                    Logger.LogError("HTTP サーバーを起動し直せませんでした: " + ex.Message);
+                }
             }
         }
 
@@ -134,6 +163,7 @@ namespace SolarExpanseTelemetry
         {
             try
             {
+                EnsureServerRunning();
                 return CaptureCore(request);
             }
             catch (Exception ex)

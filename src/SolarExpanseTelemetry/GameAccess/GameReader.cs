@@ -308,8 +308,9 @@ namespace SolarExpanseTelemetry.GameAccess
                     continue;
                 }
 
-                double value = ToDouble(GetProperty(_rowValue, row)) ?? 0.0;
-                if (value != 0.0)
+                // 読み取れなかったときは null のまま渡す（ゼロにすると本当のゼロと区別できない）
+                double? value = ToDouble(GetProperty(_rowValue, row));
+                if (value.HasValue && value.Value != 0.0)
                 {
                     hasStock = true;
                 }

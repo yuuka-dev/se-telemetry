@@ -157,6 +157,28 @@ namespace SolarExpanseTelemetry.Tests
         }
 
         [Fact]
+        public void 量が読めなかった資源はnullのまま出し次回の前回値にしない()
+        {
+            var history = new SnapshotHistory();
+            history.Apply(Snapshot(new DateTime(2031, 3, 1), "earth", "Water", 100.0));
+
+            // ゼロ扱いにすると「枯渇した」と見分けがつかないので，null のまま残す
+            TelemetrySnapshot unreadable = Snapshot(new DateTime(2031, 4, 1), "earth", "Water", 0.0);
+            unreadable.Bodies[0].Stock[0].Value = null;
+            history.Apply(unreadable);
+
+            Assert.Null(Find(unreadable, "Water").Value);
+            Assert.Equal(100.0, Find(unreadable, "Water").Prev);
+
+            // 読めなかった回は前回値として使えない
+            TelemetrySnapshot next = Snapshot(new DateTime(2031, 5, 1), "earth", "Water", 70.0);
+            history.Apply(next);
+
+            Assert.Equal(70.0, Find(next, "Water").Value);
+            Assert.Null(Find(next, "Water").Prev);
+        }
+
+        [Fact]
         public void 日付が読めなくても前回値は引き継ぐ()
         {
             var history = new SnapshotHistory();
