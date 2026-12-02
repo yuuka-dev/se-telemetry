@@ -1209,9 +1209,12 @@
         return null;
       }
 
-      /** まだ何も受け取っていない履歴． */
+      /**
+       * まだ何も受け取っていない履歴．
+       * cursor は，これまでに受け取った最後の通し番号（読めなかった記録も含む）．続きの問い合わせに使う．
+       */
       function emptyHistory() {
-        return { session: null, samples: [] };
+        return { session: null, samples: [], cursor: null };
       }
 
       /** 履歴の 1 件（その月の /api/telemetry の応答）を確かめる．推移に使えなければ null． */
@@ -1229,9 +1232,10 @@
 
       /**
        * /api/history の応答を取り込んだ履歴を返す．元の履歴は書き換えない．
-       * - セッションが同じなら，新しい記録を末尾に足す．増えなければ元の履歴をそのまま返す．
+       * - セッションが同じなら，新しい記録を末尾に足す．何も変わらなければ元の履歴をそのまま返す．
        * - セッションが違えば（セーブのロード，ゲームの起動し直し），手元の記録を捨てて置き換える．
        * - 読めない形式の応答なら null．
+       * プラグインは 1 回の応答で返す件数を絞るので，historyBehind が false になるまで繰り返し取り込む．
        */
       function mergeHistory(history, payload) {
         if (!isRecord(payload) || payload.schema !== SUPPORTED_HISTORY_SCHEMA) {
@@ -1242,10 +1246,18 @@
           return null;
         }
         var continued = isRecord(history) && history.session === session;
-        var samples = continued ? history.samples.slice() : [];
+        var cursor = continued && isNumber(history.cursor) ? history.cursor : null;
+        // プラグインが持っている最も古い記録が，手元の最後の次より先なら，あいだは上限を超えて捨てられている．
+        // 欠けたまま足すと，無かった月をまっすぐ線で結んでしまうので，手元の古いぶんも捨ててそろえる
+        var gap = cursor !== null && isNumber(payload.first) && payload.first > cursor + 1;
+        var samples = continued && !gap ? history.samples.slice() : [];
         var before = samples.length;
         var last = before > 0 ? samples[before - 1] : null;
         payload.samples.forEach(function (raw) {
+          if (isRecord(raw) && isNumber(raw.sequence) && (cursor === null || raw.sequence > cursor)) {
+            // 読めない記録でも番号は進める．進めないと，同じ記録を取り直し続ける
+            cursor = raw.sequence;
+          }
           var sample = readSample(raw);
           // 番号や日付が戻っているものを足すと，横軸の並びが壊れる
           if (sample === null || (last !== null && (sample.sequence <= last.sequence || sample.day < last.day))) {
@@ -1261,10 +1273,21 @@
         if (trimmed) {
           samples = samples.slice(samples.length - capacity);
         }
-        if (continued && !trimmed && samples.length === before) {
+        if (continued && !gap && !trimmed && samples.length === before && cursor === history.cursor) {
           return history;
         }
-        return { session: session, samples: samples };
+        return { session: session, samples: samples, cursor: cursor };
+      }
+
+      /**
+       * プラグインに，まだ受け取っていない記録が残っているか．
+       * payload は直前に取り込んだ /api/history の応答．その last（プラグインが持つ最後の番号）と比べる．
+       */
+      function historyBehind(history, payload) {
+        if (!isRecord(payload) || !isNumber(payload.last)) {
+          return false;
+        }
+        return !isNumber(history.cursor) || payload.last > history.cursor;
       }
 
       /** 履歴の初めと終わりの日付，件数，最後の通し番号． */
@@ -1720,6 +1743,7 @@
         buildView: buildView,
         emptyHistory: emptyHistory,
         mergeHistory: mergeHistory,
+        historyBehind: historyBehind,
         historyRange: historyRange,
         listBodies: listBodies,
         buildSeries: buildSeries,
@@ -2039,6 +2063,8 @@
       var pastBusy = false;
       // 最新のテレメトリが変わったら true にする．次の機会に記録の続きを取りに行く
       var pastStale = true;
+      // 記録を分けて受け取っている途中なら true（プラグインは 1 回の応答で返す件数を絞る）
+      var pastPartial = false;
 
       function el(tag, className, text) {
         var node = document.createElement(tag);
@@ -2404,6 +2430,9 @@
       // ---- 推移（グラフと集計） ----
 
       var chart = null;
+      // 天体 ID ごとの，自動で選んだ「グラフに出す資源」．ページを開いているあいだは変えない（月ごとに色が
+      // 入れ替わらないように）が，保存はしない．利用者が自分で選び直したぶんだけを trend.slots に入れて保存する
+      var autoSlots = Object.create(null);
       // 天体の選択肢を作り直すかどうかの判断に使う（中身が同じなら作り直さず，開いている一覧を閉じない）
       var bodyOptionsKey = null;
       // 最後に描いた内容．グラフのつまみで範囲を変えたとき，集計の表だけを描き直すのに使う
@@ -2937,8 +2966,11 @@
       }
 
       function togglePick(id) {
-        var slots = trend.slots[trend.body];
-        trend.slots[trend.body] = logic.toggleSlot(Array.isArray(slots) ? slots : [], id, MAX_SERIES);
+        if (drawn === null) {
+          return;
+        }
+        // 自動で選ばれていたものも，ここからは利用者の選択として保存する
+        trend.slots[trend.body] = logic.toggleSlot(drawn.slots, id, MAX_SERIES);
         saveTrend();
         renderTrend();
       }
@@ -2997,11 +3029,21 @@
             return series.id;
           });
           var slots = trend.slots[trend.body];
-          // 最初の 1 回だけ，警告のある資源を先に選ぶ．以後は選び直さない（月ごとに色が入れ替わらないように）
-          slots = Array.isArray(slots)
-            ? logic.keepSlots(slots, ids)
-            : logic.defaultSlots(logic.summarize(tableModel, shown.from, shown.to).rows, DEFAULT_SERIES);
-          trend.slots[trend.body] = slots;
+          if (Array.isArray(slots)) {
+            // 利用者が選んだもの
+            slots = logic.keepSlots(slots, ids);
+            trend.slots[trend.body] = slots;
+          } else if (Array.isArray(autoSlots[trend.body])) {
+            slots = logic.keepSlots(autoSlots[trend.body], ids);
+          } else {
+            // まだ選ばれていない．警告のある資源を先に選ぶ
+            slots = logic.defaultSlots(logic.summarize(tableModel, shown.from, shown.to).rows, DEFAULT_SERIES);
+            // 記録がそろい，2 件以上あって増減が分かるようになるまでは，仮の選択として毎回選び直す
+            // （分けて受け取っている途中の古い記録だけで決めると，いまの警告が反映されない）
+            if (!pastPartial && chartModel.days.length >= 2 && slots.length > 0) {
+              autoSlots[trend.body] = slots;
+            }
+          }
           slots.forEach(function (id, slot) {
             var at = id === null ? -1 : ids.indexOf(id);
             if (at >= 0) {
@@ -3030,6 +3072,8 @@
           chartModel: chartModel,
           tableModel: tableModel,
           plotted: plotted,
+          // いまグラフに出している資源の枠（canPick のときだけ使う）
+          slots: canPick ? slots : [],
           canPick: canPick,
           window: shown,
           log: log,
@@ -3157,15 +3201,20 @@
       /**
        * 記録の続きをプラグインから取ってくる．推移を見ているあいだだけ動く．
        * 手元にある最後の番号を伝えて，その後のぶんだけを受け取る．
+       * プラグインは 1 回の応答で返す件数を絞るので，追いつくまで続けて取る．
        */
       function syncPast() {
         if (pastBusy || !pastStale || trend.view !== 'trend' || link !== 'online') {
           return;
         }
         pastBusy = true;
-        var range = logic.historyRange(past);
-        var query = past.session !== null && range.last !== null
-          ? '?session=' + encodeURIComponent(past.session) + '&since=' + range.last
+        // 取りに行っているあいだに月が進むと，accept がまた true にする．
+        // その印を取得の完了で消してしまわないよう，先に下ろしておく
+        pastStale = false;
+        // 続きが残っていて，すぐにもう一度取りに行くなら true
+        var more = false;
+        var query = past.session !== null && past.cursor !== null
+          ? '?session=' + encodeURIComponent(past.session) + '&since=' + past.cursor
           : '';
         var controller = new AbortController();
         var timer = setTimeout(function () {
@@ -3184,7 +3233,6 @@
           })
           .then(function (payload) {
             var merged = payload === null ? null : logic.mergeHistory(past, payload);
-            pastStale = false;
             if (merged === null) {
               if (pastState !== 'unsupported') {
                 pastState = 'unsupported';
@@ -3192,7 +3240,11 @@
               }
               return;
             }
-            if (merged !== past || pastState !== 'ready') {
+            var advanced = merged !== past;
+            // 進んでいないのに続きを取りに行くと，同じ応答を受け取り続ける
+            more = advanced && logic.historyBehind(merged, payload);
+            pastPartial = more;
+            if (advanced || pastState !== 'ready') {
               if (merged.session !== past.session && trend.range.preset === null) {
                 // 別のセーブの記録に替わった．前のセーブの日付で選んだ範囲は引き継がない
                 trend.range = { preset: 'all', from: null, to: null };
@@ -3201,12 +3253,19 @@
               pastState = 'ready';
               render();
             }
-          }, function () {
-            // 取れなかった．pastStale は true のままなので，次のポーリングでやり直す
+          })
+          .catch(function () {
+            // 取れなかった，または描画に失敗した．次のポーリングでやり直す
+            more = false;
+            pastStale = true;
           })
           .finally(function () {
             clearTimeout(timer);
             pastBusy = false;
+            if (more) {
+              pastStale = true;
+              syncPast();
+            }
           });
       }
 

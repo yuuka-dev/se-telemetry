@@ -254,9 +254,10 @@ namespace SolarExpanseTelemetry
             // 上で配信を見送ったとき（天体が空）は空にせず，やり直しの採取に持ち越す
             _oneOff.Clear();
             string json = TelemetryJsonWriter.Write(snapshot, PluginVersion);
-            _latestJson = json;
-            // 配信した内容をそのまま履歴にも残す
+            // 配信する内容をそのまま履歴にも残す．履歴に足してから，最新として差し替える．
+            // 逆の順にすると，最新を見て履歴を取りに来た WebUI に，その月がまだ入っていない履歴を返す瞬間ができる
             _samples.Append(snapshot.Sequence, snapshot.GameDate, json);
+            _latestJson = json;
             stopwatch.Stop();
 
             if (!_firstCaptureLogged && !empty)

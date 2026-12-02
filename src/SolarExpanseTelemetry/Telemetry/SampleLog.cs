@@ -30,6 +30,12 @@ namespace SolarExpanseTelemetry.Telemetry
         /// <summary>上限として指定できる最大の件数．メモリを使い切らないための歯止め．</summary>
         public const int MaxCapacity = 12000;
 
+        /// <summary>
+        /// 1 回の応答で返す件数の既定の上限．月に 1 件として 20 年ぶん．
+        /// 全件を 1 回で返すと，記録が多いときに応答が数十 MB になり，読む側が時間切れになる．
+        /// </summary>
+        public const int DefaultBatchSize = 240;
+
         private static readonly byte[] Comma = { (byte)',' };
         private static readonly byte[] Footer = { (byte)']', (byte)'}' };
         private static readonly Entry[] NoEntries = new Entry[0];
@@ -56,6 +62,7 @@ namespace SolarExpanseTelemetry.Telemetry
         }
 
         private readonly int _capacity;
+        private readonly int _batchSize;
         private readonly string _pluginVersion;
         private readonly Func<string> _newSession;
 
@@ -64,9 +71,12 @@ namespace SolarExpanseTelemetry.Telemetry
         /// <param name="capacity">貯める件数の上限．範囲の外なら <see cref="MinCapacity"/>〜<see cref="MaxCapacity"/> に収める．</param>
         /// <param name="pluginVersion">応答に入れるプラグインのバージョン．</param>
         /// <param name="newSession">セッション ID を作るデリゲート．省くと推測できない ID を使う．</param>
-        public SampleLog(int capacity, string pluginVersion, Func<string> newSession = null)
+        /// <param name="batchSize">1 回の応答で返す件数の上限．1 を下回る値は 1 にする．</param>
+        public SampleLog(int capacity, string pluginVersion, Func<string> newSession = null, int batchSize = DefaultBatchSize)
         {
             _capacity = Math.Max(MinCapacity, Math.Min(MaxCapacity, capacity));
+            // 0 件ずつでは，問い合わせる側がいつまでも追いつけない
+            _batchSize = Math.Max(1, batchSize);
             _pluginVersion = pluginVersion;
             // ゲームを起動し直すと通し番号は 1 に戻る．連番の ID だと，開いたままの WebUI が
             // 前の起動の続きと取り違えるので，起動をまたいでも重ならない ID にする
@@ -147,8 +157,9 @@ namespace SolarExpanseTelemetry.Telemetry
         /// <param name="session">問い合わせ側が前回受け取ったセッション ID．無ければ null．</param>
         /// <param name="since">問い合わせ側がすでに持っている最後の通し番号．無ければ null．</param>
         /// <returns>
-        /// セッション ID が合っていれば <paramref name="since"/> より後のぶんだけ，
-        /// 合っていなければ（別のセーブに切り替わった，初めての問い合わせ，など）持っているぶんすべて．
+        /// セッション ID が合っていれば <paramref name="since"/> より後のぶん，
+        /// 合っていなければ（別のセーブに切り替わった，初めての問い合わせ，など）持っているぶんの最初から．
+        /// どちらも古いほうから，1 回の応答の上限の件数まで．続きがあるかどうかは，応答の last で分かる．
         /// </returns>
         public byte[][] BuildResponse(string session, long? since)
         {
@@ -179,11 +190,11 @@ namespace SolarExpanseTelemetry.Telemetry
             AppendSequence(header, entries.Length > 0 ? entries[entries.Length - 1] : null);
             header.Append(",\"samples\":[");
 
-            int count = entries.Length - start;
+            int count = Math.Min(entries.Length - start, _batchSize);
             var parts = new byte[count == 0 ? 2 : count * 2 + 1][];
             int index = 0;
             parts[index++] = Encoding.UTF8.GetBytes(header.ToString());
-            for (int i = start; i < entries.Length; i++)
+            for (int i = start; i < start + count; i++)
             {
                 if (i > start)
                 {

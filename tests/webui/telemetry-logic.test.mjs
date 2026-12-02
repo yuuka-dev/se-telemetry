@@ -732,6 +732,91 @@ test('履歴: プラグインの上限を超えたぶんは古いものから捨
   same(after.samples.map(s => s.sequence), [3, 4, 5]);
 });
 
+test('履歴: 上限で切り詰めたあとも続きを取り込める', () => {
+  let history = fourMonths();
+  history = logic.mergeHistory(history, historyResponse('s1', [
+    sample(5, '2053-05-08', '2053-04-08', [['metal', 140, 130]]),
+  ], { capacity: 3 }));
+  history = logic.mergeHistory(history, historyResponse('s1', [
+    sample(6, '2053-06-08', '2053-05-08', [['metal', 150, 140]]),
+  ], { capacity: 3 }));
+
+  same(history.samples.map(s => s.sequence), [4, 5, 6]);
+  assert.equal(history.cursor, 6);
+});
+
+test('履歴: 続きを問い合わせる番号は，読めなかった記録も含めた最後の番号', () => {
+  assert.equal(logic.emptyHistory().cursor, null);
+  assert.equal(fourMonths().cursor, 4);
+
+  // 末尾の記録が読めなくても，番号は進める（同じ記録を取り直し続けない）
+  const history = logic.mergeHistory(logic.emptyHistory(), historyResponse('s1', [
+    sample(1, '2053-01-08', null, [['metal', 1, null]]),
+    { ...sample(2, 'いつか', null, []) },
+  ]));
+  assert.equal(history.cursor, 2);
+  same(history.samples.map(s => s.sequence), [1]);
+});
+
+test('履歴: 読めない記録だけの応答でも先へ進む', () => {
+  const before = fourMonths();
+
+  const after = logic.mergeHistory(before, historyResponse('s1', [{ ...sample(5, 'いつか', null, []) }]));
+
+  assert.notEqual(after, before);
+  assert.equal(after.cursor, 5);
+  assert.equal(after.samples.length, 4);
+});
+
+test('履歴: セッションが変わったら番号も引き継がない', () => {
+  const after = logic.mergeHistory(fourMonths(), historyResponse('s2', []));
+
+  assert.equal(after.cursor, null);
+});
+
+test('履歴: 続きが残っているかどうかを応答の last で見分ける', () => {
+  // プラグインは 1 回の応答で返す件数を絞る．5 件のうち 2 件だけが届いた
+  const partial = historyResponse('s1', [
+    sample(1, '2053-01-08', null, [['metal', 100, null]]),
+    sample(2, '2053-02-08', '2053-01-08', [['metal', 110, 100]]),
+  ], { first: 1, last: 5 });
+  const history = logic.mergeHistory(logic.emptyHistory(), partial);
+  assert.equal(logic.historyBehind(history, partial), true);
+
+  const rest = historyResponse('s1', [
+    sample(3, '2053-03-08', '2053-02-08', [['metal', 120, 110]]),
+    sample(4, '2053-04-08', '2053-03-08', [['metal', 130, 120]]),
+    sample(5, '2053-05-08', '2053-04-08', [['metal', 140, 130]]),
+  ], { first: 1, last: 5 });
+  const caughtUp = logic.mergeHistory(history, rest);
+  assert.equal(logic.historyBehind(caughtUp, rest), false);
+
+  // まだ何も受け取っていなければ，記録があるかぎり続きがある
+  assert.equal(logic.historyBehind(logic.emptyHistory(), { last: 3 }), true);
+  // 記録が 1 件も無い，last が読めない，といった応答では，続きがあるとはみなさない
+  assert.equal(logic.historyBehind(logic.emptyHistory(), historyResponse('s1', [])), false);
+  assert.equal(logic.historyBehind(history, { last: 'x' }), false);
+  assert.equal(logic.historyBehind(history, null), false);
+});
+
+test('履歴: あいだの記録がプラグインで捨てられていたら，手元の古い記録も捨てる', () => {
+  const before = fourMonths();
+
+  // 長く問い合わせないうちに上限を超え，プラグインは 10 番より前を捨てていた
+  const after = logic.mergeHistory(before, historyResponse('s1', [
+    sample(10, '2053-10-08', '2053-09-08', [['metal', 190, 180]]),
+    sample(11, '2053-11-08', '2053-10-08', [['metal', 200, 190]]),
+  ], { first: 10, last: 11 }));
+  // 4 番と 10 番を線でつなぐと，無かった月をまっすぐ結んでしまう
+  same(after.samples.map(s => s.sequence), [10, 11]);
+
+  // 手元の最後のすぐ次から持っているなら，欠けは無い
+  const next = logic.mergeHistory(before, historyResponse('s1', [
+    sample(5, '2053-05-08', '2053-04-08', [['metal', 140, 130]]),
+  ], { first: 5, last: 5 }));
+  same(next.samples.map(s => s.sequence), [1, 2, 3, 4, 5]);
+});
+
 test('履歴: 記録の範囲と件数', () => {
   same(logic.historyRange(fourMonths()), { from: '2053-01-08', to: '2053-04-08', count: 4, last: 4 });
   same(logic.historyRange(logic.emptyHistory()), { from: null, to: null, count: 0, last: null });
@@ -886,6 +971,46 @@ test('集計: 12 か月以内に尽きるなら警告にする', () => {
   assertClose(fuel.ttl, 3);
   assert.equal(fuel.critical, true);
   assert.equal(fuel.emptyOn, '2053-06-08');
+});
+
+test('集計: 枯渇した月をまたいでも，その後はゼロとして数える', () => {
+  const history = logic.mergeHistory(logic.emptyHistory(), historyResponse('s1', [
+    sample(1, '2053-01-08', null, [['fuel', 30, null]]),
+    sample(2, '2053-02-08', '2053-01-08', [['fuel', 10, 30]]),
+    // 枯渇した月．量 0 が 1 回だけ届く
+    sample(3, '2053-03-08', '2053-02-08', [['fuel', 0, 10]]),
+    // 以後は記録に出ない
+    sample(4, '2053-04-08', '2053-03-08', []),
+  ]));
+  const model = logic.buildSeries(history, '66', 'stock');
+  same(seriesOf(model, 'fuel').values, [30, 10, 0, 0]);
+
+  const fuel = logic.summarize(model, model.days[0], model.days[3]).rows[0];
+
+  assert.equal(fuel.first, 30);
+  assert.equal(fuel.last, 0);
+  assert.equal(fuel.min, 0);
+  assertClose(fuel.perMonth, -10);
+  // すでに尽きている
+  assert.equal(fuel.ttl, 0);
+  assert.equal(fuel.critical, true);
+  assert.equal(fuel.emptyOn, null);
+});
+
+test('集計: 範囲の初めの月の建設費は数えない', () => {
+  const history = logic.mergeHistory(logic.emptyHistory(), historyResponse('s1', [
+    // 1 月の記録の建設費は「12 月から 1 月まで」の出来事．1 月からの範囲には入らない
+    sample(1, '2053-01-08', '2052-12-08', [['glass', 100, 160, -50]]),
+    sample(2, '2053-02-08', '2053-01-08', [['glass', 90, 100]]),
+    sample(3, '2053-03-08', '2053-02-08', [['glass', 80, 90]]),
+  ]));
+  const model = logic.buildSeries(history, '66', 'stock');
+
+  const glass = logic.summarize(model, model.days[0], model.days[2]).rows[0];
+
+  assert.equal(glass.oneOffPerMonth, null);
+  assertClose(glass.steadyPerMonth, -10);
+  assertClose(glass.ttl, 8);
 });
 
 test('集計: 記録が 1 件だけなら増減は出さない', () => {

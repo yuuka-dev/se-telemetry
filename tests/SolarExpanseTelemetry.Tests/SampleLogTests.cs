@@ -172,6 +172,54 @@ namespace SolarExpanseTelemetry.Tests
         }
 
         [Fact]
+        public void 一度に返すのは決まった件数までで古いほうから返す()
+        {
+            int next = 0;
+            var log = new SampleLog(10, "0.1.0", () => "s" + (++next), batchSize: 2);
+            AppendMonths(log, 1, 5);
+
+            // 初めての問い合わせ．全部は返さず，古いほうから 2 件
+            Dictionary<string, object> first = Read(log);
+            Assert.Equal(new long[] { 1, 2 }, Sequences(first));
+            // 続きがあるかどうかは last で分かる
+            Assert.Equal(5, Convert.ToInt64(first["last"]));
+
+            // 受け取った最後の番号を伝えて，追いつくまで繰り返す
+            Assert.Equal(new long[] { 3, 4 }, Sequences(Read(log, "s1", 2)));
+            Assert.Equal(new long[] { 5 }, Sequences(Read(log, "s1", 4)));
+            Assert.Empty(Sequences(Read(log, "s1", 5)));
+        }
+
+        [Theory]
+        [InlineData(0)]
+        [InlineData(-3)]
+        public void 一度に返す件数は1件を下回らない(int batchSize)
+        {
+            var log = new SampleLog(10, "0.1.0", () => "s1", batchSize);
+            AppendMonths(log, 1, 3);
+
+            // 0 件ずつでは，問い合わせる側がいつまでも追いつけない
+            Assert.Equal(new long[] { 1 }, Sequences(Read(log)));
+        }
+
+        [Fact]
+        public void 既定では一度に240件まで返す()
+        {
+            var log = new SampleLog(1000, "0.1.0", () => "s1");
+            for (int i = 1; i <= 300; i++)
+            {
+                log.Append(i, null, Json(i));
+            }
+
+            long[] sequences = Sequences(Read(log));
+
+            Assert.Equal(SampleLog.DefaultBatchSize, sequences.Length);
+            Assert.Equal(240, SampleLog.DefaultBatchSize);
+            Assert.Equal(1, sequences[0]);
+            Assert.Equal(240, sequences[sequences.Length - 1]);
+        }
+
+        [Fact]
         public void Clearすると空になりセッションが変わる()
         {
             SampleLog log = NewLog();
