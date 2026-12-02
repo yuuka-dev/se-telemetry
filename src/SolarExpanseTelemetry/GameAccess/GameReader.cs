@@ -66,9 +66,10 @@ namespace SolarExpanseTelemetry.GameAccess
         // 建設費の支払いと払い戻し（ObjectInfoData の ResourcePrice 版）
         private readonly List<MethodInfo> _oneOffMethods = new List<MethodInfo>();
 
-        /// <summary>在庫を変える呼び出しの前に控えた，行と量．</summary>
+        /// <summary>在庫を変える呼び出しの前に控えた，持ち主と行と量．</summary>
         private sealed class StockBefore
         {
+            public object Owner;
             public object[] Rows;
             public double?[] Values;
         }
@@ -212,7 +213,12 @@ namespace SolarExpanseTelemetry.GameAccess
             {
                 return null;
             }
-            var before = new StockBefore { Rows = new object[rows.Count], Values = new double?[rows.Count] };
+            var before = new StockBefore
+            {
+                Owner = objectInfoData,
+                Rows = new object[rows.Count],
+                Values = new double?[rows.Count],
+            };
             for (int i = 0; i < rows.Count; i++)
             {
                 object row = rows[i];
@@ -242,11 +248,20 @@ namespace SolarExpanseTelemetry.GameAccess
                     continue;
                 }
                 double? after = ToDouble(GetProperty(_rowValue, row));
-                if (after.HasValue)
+                if (!after.HasValue || after.Value == before.Values[i].Value)
                 {
-                    ledger.Record(row, after.Value - before.Values[i].Value);
+                    continue;
                 }
+                // 台帳は行ではなく「持ち主と資源 ID」で引く．変わった行だけ ID を調べる
+                ledger.Record(before.Owner, ReadResourceId(row), after.Value - before.Values[i].Value);
             }
+        }
+
+        /// <summary>在庫の行の資源 ID．読めなければ null．</summary>
+        private string ReadResourceId(object row)
+        {
+            object resource = GetProperty(_rowResource, row);
+            return IsAlive(resource) ? GetProperty(_resourceId, resource) as string : null;
         }
 
         /// <summary>
@@ -402,7 +417,7 @@ namespace SolarExpanseTelemetry.GameAccess
                     Name = Translate(id, nameCache),
                     Value = value,
                     // 追跡していないときは「一時的な出入りは無かった」と言い切れないので null にする
-                    OneOff = oneOff != null ? oneOff.Get(row) : (double?)null,
+                    OneOff = oneOff != null ? oneOff.Get(data, id) : (double?)null,
                 });
             }
 

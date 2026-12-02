@@ -180,10 +180,11 @@ dotnet ilspycmd -p -o decompiled -r $m "$m\Assembly-CSharp.dll"
 
 ### プラグインでの使い方
 
-`GameAccess/OneOffPatch.cs` が上の 2 メソッドに Prefix と Postfix を付け，呼び出しの前後でその天体の在庫を見比べる．変わった量を `Telemetry/OneOffLedger.cs` に行ごとに貯め，採取のとき JSON の `oneOff` に入れる．
+`GameAccess/OneOffPatch.cs` が上の 2 メソッドに Prefix と Postfix を付け，呼び出しの前後でその天体の在庫を見比べる．変わった量を `Telemetry/OneOffLedger.cs` に「在庫の持ち主（`ObjectInfoData`）と資源 ID」ごとに貯め，採取のとき JSON の `oneOff` に入れる．
 
 - 引数の `ResourcePrice` の中身は読まない．実際に変わった量だけを見るので，払えなかった呼び出しは数えない．
 - Prefix で `ListRowResourcesData` の getter を呼ぶ．この getter は 7 節のとおり状態を元に戻す処理を含むが，フック先のメソッド自身が直後に同じ getter を呼ぶので，動きは変わらない．
 - ゲームの状態は書き換えない．
 
 実機での確認（施設を建設して `oneOff` に建設費が出ること）は，まだしていない．
+- 台帳のキーに在庫の行（`RowResourcesData`）を使わないのは，行が作り直されることがあるため．`ReduceForSave` はセーブの前に量がゼロの行を外した一覧に差し替え，`ListRowResourcesData` の getter が次に呼ばれたときに元の一覧へ戻す．同じセッションの中では元の行がそのまま戻るが，ロード後は足りない資源の行が新しく作られる．

@@ -487,6 +487,9 @@
       /** 一時的な出入りを引いた残りがこれ未満なら，小数の誤差とみなしてゼロにする． */
       var STEADY_EPSILON = 1e-6;
 
+      /** 上の許容を量に比例させるときの係数（倍精度の誤差は量の 1e-16 倍ほど．余裕を見て 1e-12）． */
+      var STEADY_RELATIVE_EPSILON = 1e-12;
+
       var DAY_MS = 86400000;
 
       function isNumber(value) {
@@ -592,7 +595,9 @@
         if (oneOffTotal !== null && oneOffTotal !== 0) {
           row.oneOff = oneOffTotal / months;
           row.steady = row.delta - row.oneOff;
-          if (Math.abs(row.steady) < STEADY_EPSILON) {
+          // 量が大きいほど引き算の誤差も大きくなるので，許容は量に比例させる
+          var tolerance = Math.max(STEADY_EPSILON, STEADY_RELATIVE_EPSILON * Math.max(Math.abs(value), Math.abs(prev)));
+          if (Math.abs(row.steady) < tolerance) {
             // 引き算の小数の誤差だけが残った．続く増減は無い
             row.steady = 0;
           }

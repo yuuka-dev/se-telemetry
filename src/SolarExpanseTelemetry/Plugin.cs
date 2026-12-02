@@ -230,10 +230,11 @@ namespace SolarExpanseTelemetry
 
             snapshot.MonthTick = request.IsMonthTick;
             _history.Apply(snapshot);
-            _latestJson = TelemetryJsonWriter.Write(snapshot, PluginVersion);
-            // 配信に反映したので空にする．次の採取の前回値は今回の量なので，ここからのぶんを貯め直す．
+            // 前回値が今回の量に進んだので，台帳もここで空にして同じ区切りにそろえる
+            // （値はスナップショットに写してある）．このあとの JSON 化で失敗しても，期間はずれない．
             // 上で配信を見送ったとき（天体が空）は空にせず，やり直しの採取に持ち越す
             _oneOff.Clear();
+            _latestJson = TelemetryJsonWriter.Write(snapshot, PluginVersion);
             stopwatch.Stop();
 
             if (!_firstCaptureLogged && !empty)

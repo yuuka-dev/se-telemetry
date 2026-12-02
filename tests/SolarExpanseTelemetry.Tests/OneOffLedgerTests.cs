@@ -8,12 +8,15 @@ namespace SolarExpanseTelemetry.Tests
 {
     public class OneOffLedgerTests
     {
-        /// <summary>ゲームの在庫の行の代わり．中身が同じでも別の行として扱われることを確かめるため，等値比較を上書きする．</summary>
-        private sealed class Row
+        /// <summary>
+        /// 在庫の持ち主（ゲームの ObjectInfoData）の代わり．
+        /// 中身が同じでも別の持ち主として扱われることを確かめるため，等値比較を上書きする．
+        /// </summary>
+        private sealed class Owner
         {
             public override bool Equals(object obj)
             {
-                return obj is Row;
+                return obj is Owner;
             }
 
             public override int GetHashCode()
@@ -23,42 +26,59 @@ namespace SolarExpanseTelemetry.Tests
         }
 
         [Fact]
-        public void 何も記録していない行はゼロ()
+        public void 何も記録していなければゼロ()
         {
             var ledger = new OneOffLedger();
 
-            Assert.Equal(0.0, ledger.Get(new Row()));
+            Assert.Equal(0.0, ledger.Get(new Owner(), "metal"));
             Assert.Equal(0, ledger.Count);
         }
 
         [Fact]
-        public void 同じ行への出入りは足し合わせる()
+        public void 同じ持ち主と資源への出入りは足し合わせる()
         {
             var ledger = new OneOffLedger();
-            var row = new Row();
+            var earth = new Owner();
 
             // 建設費を 2 回払い，1 件を取り消して払い戻された
-            ledger.Record(row, -500);
-            ledger.Record(row, -120.5);
-            ledger.Record(row, 500);
+            ledger.Record(earth, "metal", -500);
+            ledger.Record(earth, "metal", -120.5);
+            ledger.Record(earth, "metal", 500);
 
-            Assert.Equal(-120.5, ledger.Get(row));
+            Assert.Equal(-120.5, ledger.Get(earth, "metal"));
             Assert.Equal(1, ledger.Count);
         }
 
         [Fact]
-        public void 行は参照で見分ける()
+        public void 資源が違えば混ざらない()
         {
             var ledger = new OneOffLedger();
-            var earthMetal = new Row();
-            var marsMetal = new Row();
+            var earth = new Owner();
 
-            ledger.Record(earthMetal, -500);
-            ledger.Record(marsMetal, -30);
+            ledger.Record(earth, "metal", -500);
+            ledger.Record(earth, "glass", -30);
 
-            // Equals が等しいと答える行でも，別のインスタンスなら混ざらない
-            Assert.Equal(-500.0, ledger.Get(earthMetal));
-            Assert.Equal(-30.0, ledger.Get(marsMetal));
+            Assert.Equal(-500.0, ledger.Get(earth, "metal"));
+            Assert.Equal(-30.0, ledger.Get(earth, "glass"));
+            Assert.Equal(0.0, ledger.Get(earth, "water"));
+            // 資源 ID は大文字小文字も含めて一致したものだけ
+            Assert.Equal(0.0, ledger.Get(earth, "METAL"));
+            Assert.Equal(2, ledger.Count);
+        }
+
+        [Fact]
+        public void 持ち主は参照で見分ける()
+        {
+            var ledger = new OneOffLedger();
+            var earth = new Owner();
+            var mars = new Owner();
+
+            ledger.Record(earth, "metal", -500);
+            ledger.Record(mars, "metal", -30);
+
+            // Equals が等しいと答える持ち主でも，別のインスタンスなら混ざらない
+            Assert.Equal(-500.0, ledger.Get(earth, "metal"));
+            Assert.Equal(-30.0, ledger.Get(mars, "metal"));
             Assert.Equal(2, ledger.Count);
         }
 
@@ -70,22 +90,27 @@ namespace SolarExpanseTelemetry.Tests
         public void 変化なしや数として扱えない値は記録しない(double change)
         {
             var ledger = new OneOffLedger();
-            var row = new Row();
+            var earth = new Owner();
 
-            ledger.Record(row, change);
+            ledger.Record(earth, "metal", change);
 
-            Assert.Equal(0.0, ledger.Get(row));
+            Assert.Equal(0.0, ledger.Get(earth, "metal"));
             Assert.Equal(0, ledger.Count);
         }
 
         [Fact]
-        public void 行がnullでも例外にならない()
+        public void 持ち主や資源が欠けていても例外にならない()
         {
             var ledger = new OneOffLedger();
+            var earth = new Owner();
 
-            ledger.Record(null, -10);
+            ledger.Record(null, "metal", -10);
+            ledger.Record(earth, null, -10);
+            ledger.Record(earth, "", -10);
 
-            Assert.Equal(0.0, ledger.Get(null));
+            Assert.Equal(0.0, ledger.Get(null, "metal"));
+            Assert.Equal(0.0, ledger.Get(earth, null));
+            Assert.Equal(0.0, ledger.Get(earth, ""));
             Assert.Equal(0, ledger.Count);
         }
 
@@ -93,17 +118,17 @@ namespace SolarExpanseTelemetry.Tests
         public void Clearすると貯めたぶんを忘れる()
         {
             var ledger = new OneOffLedger();
-            var row = new Row();
-            ledger.Record(row, -500);
+            var earth = new Owner();
+            ledger.Record(earth, "metal", -500);
 
             ledger.Clear();
 
-            Assert.Equal(0.0, ledger.Get(row));
+            Assert.Equal(0.0, ledger.Get(earth, "metal"));
             Assert.Equal(0, ledger.Count);
 
             // 忘れたあとも，また貯められる
-            ledger.Record(row, -20);
-            Assert.Equal(-20.0, ledger.Get(row));
+            ledger.Record(earth, "metal", -20);
+            Assert.Equal(-20.0, ledger.Get(earth, "metal"));
         }
 
         [Fact]

@@ -252,6 +252,26 @@ test('建設費を引いた残りが小数の誤差だけならゼロとみな�
   assert.equal(row.ttl, null);
 });
 
+test('量が巨大なときは，量に見合った誤差までゼロとみなす', () => {
+  // 10 の 13 乗の在庫では，倍精度の 1 目盛りが 0.002 ほどある
+  const row = logic.analyze({ id: 'metal', value: 1e13, prev: 1e13 + 500, oneOff: -499.998 }, 1);
+
+  assert.equal(row.delta, -500);
+  assert.equal(row.steady, 0);
+  assert.equal(row.ttl, null);
+});
+
+test('1 か月に満たない間隔でも一時的な出入りを同じ割合で換算する', () => {
+  // 半月で 60 減り，うち 50 が建設費．続く消費は半月で 10，月あたり 20
+  const row = logic.analyze({ id: 'metal', value: 240, prev: 300, oneOff: -50 }, 0.5);
+
+  assert.equal(row.delta, -120);
+  assert.equal(row.oneOff, -100);
+  assert.equal(row.steady, -20);
+  assert.equal(row.ttl, 12);
+  assert.equal(row.critical, false);
+});
+
 test('前回値が無ければ一時的な出入りも出さない', () => {
   const row = logic.analyze({ id: 'metal', value: 100, prev: null, oneOff: -500 }, 1);
 
