@@ -103,6 +103,60 @@
       box-shadow: inset 0 0 0 2px var(--muted);
     }
 
+    .tools {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 0.375rem 1.5rem;
+    }
+
+    /* 数値の見せ方の切り替え（詳細／整数／簡易） */
+    .digits {
+      display: flex;
+      align-items: center;
+      gap: 0.625rem;
+    }
+
+    .digits[hidden] {
+      display: none;
+    }
+
+    .digits-label {
+      font-size: 0.8125rem;
+      color: var(--muted);
+    }
+
+    .digits-buttons {
+      display: inline-flex;
+      border: 1px solid var(--line);
+    }
+
+    .digits button {
+      padding: 0.125rem 0.75rem;
+      border: 0;
+      background: none;
+      color: var(--muted);
+      font: inherit;
+      font-size: 0.8125rem;
+      cursor: pointer;
+    }
+
+    .digits button + button {
+      border-inline-start: 1px solid var(--line);
+    }
+
+    .digits button[aria-pressed="true"] {
+      background: var(--text);
+      color: var(--bg);
+      font-weight: 700;
+    }
+
+    .digits button:focus-visible {
+      position: relative;
+      outline: 2px solid var(--gain);
+      outline-offset: 2px;
+    }
+
     .date {
       flex-basis: 100%;
       font-size: 1.875rem;
@@ -397,7 +451,10 @@
   <div class="page">
     <header class="masthead">
       <h1>Solar Expanse テレメトリ</h1>
-      <p class="link" id="link" data-state="connecting" role="status"></p>
+      <div class="tools">
+        <div class="digits" id="digits" hidden></div>
+        <p class="link" id="link" data-state="connecting" role="status"></p>
+      </div>
       <p class="date" id="date" hidden></p>
       <p class="period" id="period" hidden></p>
     </header>
@@ -620,20 +677,72 @@
         }
       }
 
-      /** 量．桁区切りつきで小数 2 桁まで． */
-      function formatAmount(value, locale) {
-        if (!isNumber(value)) {
-          return null;
-        }
-        return formatNumber(value, locale, { maximumFractionDigits: 2 });
+      /**
+       * 数値の見せ方．
+       * full は小数 2 桁まで，integer は整数，compact はゲームの画面と同じ K・M 表記．
+       */
+      var NUMBER_MODES = ['full', 'integer', 'compact'];
+
+      /** ゲームの ToPostfixString と同じ並び．1000 倍ごとに 1 つ進む． */
+      var COMPACT_SUFFIXES = ['', 'K', 'M', 'B', 'T', 'P', 'E', 'Z', 'Y', 'R', 'Q'];
+
+      /** 保存していた値などを見せ方の名前に直す．知らない値は full にする． */
+      function normalizeMode(mode) {
+        return NUMBER_MODES.indexOf(mode) >= 0 ? mode : NUMBER_MODES[0];
       }
 
-      /** 前月比．増減が分かるよう符号を付ける． */
-      function formatDelta(value, locale) {
+      /**
+       * 大きさ（符号なし）をゲームの画面と同じ簡易表記にする．
+       * ゲームと同じく，1000 で割りながら接尾辞を進め，小数 2 桁に丸めてから先頭 4 文字で切る
+       * （15,135.19 → 15.14 → 15.1K）．四捨五入で 3 桁にそろえるとゲームの表示とずれる．
+       */
+      function compactText(magnitude, locale) {
+        if (magnitude === 0) {
+          return '0';
+        }
+        if (magnitude < 0.01) {
+          return '<' + formatNumber(0.01, locale, {});
+        }
+        var index = 0;
+        while (magnitude >= 1000 && index < COMPACT_SUFFIXES.length - 1) {
+          magnitude /= 1000;
+          index += 1;
+        }
+        var suffix = COMPACT_SUFFIXES[index];
+        if (magnitude >= 1000) {
+          // 接尾辞を使い切るほど大きい値は，切らずに整数で出す
+          return formatNumber(magnitude, locale, { maximumFractionDigits: 0, useGrouping: false }) + suffix;
+        }
+        var shown = Number(magnitude.toFixed(2).slice(0, 4));
+        return formatNumber(shown, locale, { maximumFractionDigits: 2, useGrouping: false }) + suffix;
+      }
+
+      /** 量．見せ方（NUMBER_MODES）を省くと full． */
+      function formatAmount(value, locale, mode) {
         if (!isNumber(value)) {
           return null;
         }
-        return formatNumber(value, locale, { maximumFractionDigits: 2, signDisplay: 'exceptZero' });
+        mode = normalizeMode(mode);
+        if (mode === 'compact') {
+          return (value < 0 ? '-' : '') + compactText(Math.abs(value), locale);
+        }
+        return formatNumber(value, locale, { maximumFractionDigits: mode === 'integer' ? 0 : 2 });
+      }
+
+      /** 前月比．増減が分かるよう符号を付ける．見せ方を省くと full． */
+      function formatDelta(value, locale, mode) {
+        if (!isNumber(value)) {
+          return null;
+        }
+        mode = normalizeMode(mode);
+        if (mode === 'compact') {
+          var sign = value > 0 ? '+' : value < 0 ? '-' : '';
+          return sign + compactText(Math.abs(value), locale);
+        }
+        return formatNumber(value, locale, {
+          maximumFractionDigits: mode === 'integer' ? 0 : 2,
+          signDisplay: 'exceptZero',
+        });
       }
 
       /** 尽きるまでの月数．残りを多く見せないよう切り捨てる． */
@@ -671,6 +780,8 @@
       return {
         SUPPORTED_SCHEMA: SUPPORTED_SCHEMA,
         TTL_ALERT_MONTHS: TTL_ALERT_MONTHS,
+        NUMBER_MODES: NUMBER_MODES,
+        normalizeMode: normalizeMode,
         monthsBetween: monthsBetween,
         analyze: analyze,
         buildView: buildView,
@@ -720,6 +831,13 @@
         blank: '—',
         depleted: '枯渇',
         soon: 'まもなく',
+        digitsLabel: '数値の表示',
+        modes: { full: '詳細', integer: '整数', compact: '簡易' },
+        modeHints: {
+          full: '小数 2 桁まで（例: 15,135.19）',
+          integer: '整数に丸める（例: 15,135）',
+          compact: 'ゲームの画面と同じ表記（例: 15.1K）',
+        },
         noStock: '在庫はありません．',
         connectingTitle: 'ゲームに接続しています',
         offlineTitle: 'ゲームに接続できません',
@@ -770,6 +888,29 @@
 
       var endpoint = 'http://localhost:' + readPort() + '/api/telemetry';
 
+      // 選んだ見せ方はブラウザに覚えさせる．保存できない環境でも，その場の切り替えは効く
+      var STORAGE_KEY = 'se-telemetry.numberMode';
+
+      function loadMode() {
+        try {
+          return window.localStorage.getItem(STORAGE_KEY);
+        } catch (error) {
+          return null;
+        }
+      }
+
+      function saveMode(mode) {
+        try {
+          window.localStorage.setItem(STORAGE_KEY, mode);
+        } catch (error) {
+          // 保存できなくても表示は切り替わっている
+        }
+      }
+
+      var numberMode = logic.normalizeMode(loadMode());
+      var modeButtons = [];
+
+      var digitsNode = document.getElementById('digits');
       var linkNode = document.getElementById('link');
       var dateNode = document.getElementById('date');
       var periodNode = document.getElementById('period');
@@ -872,16 +1013,31 @@
         return box;
       }
 
-      function vital(label, text) {
+      /** 整数・簡易の表示のときは，マウスを重ねると小数までの値が出るようにする． */
+      function hintFull(node, fullText) {
+        if (numberMode !== 'full' && fullText !== null) {
+          node.title = fullText;
+        }
+      }
+
+      function vital(label, text, fullText) {
         var pair = el('div');
         pair.appendChild(el('dt', null, label));
-        pair.appendChild(el('dd', null, text === null ? TEXT.blank : text));
+        var value = el('dd', null, text === null ? TEXT.blank : text);
+        hintFull(value, text === null ? null : fullText);
+        pair.appendChild(value);
         return pair;
       }
 
-      function storedText(power) {
-        var stored = logic.formatAmount(power.stored, LOCALE);
-        var capacity = logic.formatAmount(power.capacity, LOCALE);
+      function amountVital(label, value) {
+        return vital(label,
+          logic.formatAmount(value, LOCALE, numberMode),
+          logic.formatAmount(value, LOCALE, 'full'));
+      }
+
+      function storedText(power, mode) {
+        var stored = logic.formatAmount(power.stored, LOCALE, mode);
+        var capacity = logic.formatAmount(power.capacity, LOCALE, mode);
         if (stored === null) {
           return null;
         }
@@ -903,12 +1059,16 @@
         name.scope = 'row';
         line.appendChild(name);
 
-        var amount = logic.formatAmount(row.value, LOCALE);
-        line.appendChild(amount === null ? el('td', 'blank', TEXT.unknown) : el('td', null, amount));
+        var amount = logic.formatAmount(row.value, LOCALE, numberMode);
+        var amountCell = amount === null ? el('td', 'blank', TEXT.unknown) : el('td', null, amount);
+        hintFull(amountCell, logic.formatAmount(row.value, LOCALE, 'full'));
+        line.appendChild(amountCell);
 
         // 増えた行は色を付け，変化なしは薄くして，動きのある行を見つけやすくする
         var deltaClass = row.delta === null ? null : row.delta > 0 ? 'gain' : row.delta === 0 ? 'blank' : null;
-        line.appendChild(cell(deltaClass, logic.formatDelta(row.delta, LOCALE)));
+        var deltaCell = cell(deltaClass, logic.formatDelta(row.delta, LOCALE, numberMode));
+        hintFull(deltaCell, logic.formatDelta(row.delta, LOCALE, 'full'));
+        line.appendChild(deltaCell);
 
         var ttl = null;
         if (row.ttl !== null) {
@@ -931,10 +1091,10 @@
         box.appendChild(title);
 
         var vitals = el('dl', 'vitals');
-        vitals.appendChild(vital(TEXT.population, logic.formatAmount(body.population, LOCALE)));
-        vitals.appendChild(vital(TEXT.production, logic.formatAmount(body.power.production, LOCALE)));
-        vitals.appendChild(vital(TEXT.consumption, logic.formatAmount(body.power.consumption, LOCALE)));
-        vitals.appendChild(vital(TEXT.stored, storedText(body.power)));
+        vitals.appendChild(amountVital(TEXT.population, body.population));
+        vitals.appendChild(amountVital(TEXT.production, body.power.production));
+        vitals.appendChild(amountVital(TEXT.consumption, body.power.consumption));
+        vitals.appendChild(vital(TEXT.stored, storedText(body.power, numberMode), storedText(body.power, 'full')));
         box.appendChild(vitals);
 
         if (body.rows.length === 0) {
@@ -985,6 +1145,7 @@
 
         var hasData = view !== null && view.state === 'ok';
         var stale = link === 'offline' && hasData;
+        digitsNode.hidden = !hasData;
         setText(staleNode, stale ? TEXT.stale : null);
         contentNode.dataset.stale = stale ? 'true' : 'false';
         setText(dateNode, hasData ? logic.formatDate(view.gameDate, LOCALE) : null);
@@ -1014,6 +1175,46 @@
           parts.push(renderNotice(TEXT.unsupportedTitle, TEXT.unsupportedBody, null));
         }
         contentNode.replaceChildren.apply(contentNode, parts);
+      }
+
+      // ---- 数値の見せ方の切り替え ----
+
+      function markMode() {
+        modeButtons.forEach(function (entry) {
+          entry.node.setAttribute('aria-pressed', entry.mode === numberMode ? 'true' : 'false');
+        });
+      }
+
+      function setMode(mode) {
+        if (mode === numberMode) {
+          return;
+        }
+        numberMode = mode;
+        saveMode(mode);
+        markMode();
+        render();
+      }
+
+      // ボタンは描き直しの対象（content）の外に置く．月が進んで表が更新されてもフォーカスが外れない
+      function buildDigits() {
+        var label = el('span', 'digits-label', TEXT.digitsLabel);
+        label.id = 'digits-label';
+        var group = el('span', 'digits-buttons');
+        group.setAttribute('role', 'group');
+        group.setAttribute('aria-labelledby', 'digits-label');
+        logic.NUMBER_MODES.forEach(function (mode) {
+          var button = el('button', null, TEXT.modes[mode]);
+          button.type = 'button';
+          button.title = TEXT.modeHints[mode];
+          button.addEventListener('click', function () {
+            setMode(mode);
+          });
+          modeButtons.push({ mode: mode, node: button });
+          group.appendChild(button);
+        });
+        digitsNode.appendChild(label);
+        digitsNode.appendChild(group);
+        markMode();
       }
 
       // ---- ポーリング ----
@@ -1068,6 +1269,7 @@
           });
       }
 
+      buildDigits();
       render();
       poll();
       setInterval(poll, POLL_MS);

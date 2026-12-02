@@ -327,6 +327,83 @@ test('前月比は符号つき', () => {
   assert.equal(logic.formatDelta(null, 'ja-JP'), null);
 });
 
+// ---- 数値の見せ方（詳細／整数／簡易） ----
+
+test('見せ方を省くと詳細になる', () => {
+  assert.equal(logic.formatAmount(15135.19, 'ja-JP'), logic.formatAmount(15135.19, 'ja-JP', 'full'));
+  assert.equal(logic.formatDelta(53.32, 'ja-JP'), logic.formatDelta(53.32, 'ja-JP', 'full'));
+  assert.deepEqual(Array.from(logic.NUMBER_MODES), ['full', 'integer', 'compact']);
+});
+
+test('知らない見せ方は詳細として扱う', () => {
+  assert.equal(logic.normalizeMode('compact'), 'compact');
+  assert.equal(logic.normalizeMode('integer'), 'integer');
+  assert.equal(logic.normalizeMode('full'), 'full');
+  // ブラウザに保存した値が壊れていても動く
+  assert.equal(logic.normalizeMode('COMPACT'), 'full');
+  assert.equal(logic.normalizeMode(''), 'full');
+  assert.equal(logic.normalizeMode(null), 'full');
+  assert.equal(logic.normalizeMode(undefined), 'full');
+  assert.equal(logic.formatAmount(15135.19, 'ja-JP', 'oops'), '15,135.19');
+});
+
+test('整数の表示は小数を丸める', () => {
+  assert.equal(logic.formatAmount(15135.19, 'ja-JP', 'integer'), '15,135');
+  assert.equal(logic.formatAmount(1234567.89, 'ja-JP', 'integer'), '1,234,568');
+  assert.equal(logic.formatAmount(0.4, 'ja-JP', 'integer'), '0');
+  assert.equal(logic.formatDelta(53.32, 'ja-JP', 'integer'), '+53');
+  assert.equal(logic.formatDelta(-32.66, 'ja-JP', 'integer'), '-33');
+  // 丸めてゼロになる増減には符号を付けない
+  assert.equal(logic.formatDelta(-0.4, 'ja-JP', 'integer'), '0');
+  assert.equal(logic.formatAmount(null, 'ja-JP', 'integer'), null);
+});
+
+test('簡易の表示は 1000 倍ごとに K・M・B・T を付ける', () => {
+  assert.equal(logic.formatAmount(15135.19, 'ja-JP', 'compact'), '15.1K');
+  assert.equal(logic.formatAmount(1234567.89, 'ja-JP', 'compact'), '1.23M');
+  assert.equal(logic.formatAmount(52702580.33, 'ja-JP', 'compact'), '52.7M');
+  assert.equal(logic.formatAmount(2500000000, 'ja-JP', 'compact'), '2.5B');
+  assert.equal(logic.formatAmount(7200000000000, 'ja-JP', 'compact'), '7.2T');
+  assert.equal(logic.formatAmount(1000, 'ja-JP', 'compact'), '1K');
+  assert.equal(logic.formatAmount(null, 'ja-JP', 'compact'), null);
+});
+
+test('簡易の表示で 1000 未満は接尾辞なしの 3 桁前後', () => {
+  assert.equal(logic.formatAmount(999, 'ja-JP', 'compact'), '999');
+  assert.equal(logic.formatAmount(379.44, 'ja-JP', 'compact'), '379');
+  assert.equal(logic.formatAmount(41.5, 'ja-JP', 'compact'), '41.5');
+  assert.equal(logic.formatAmount(1.2, 'ja-JP', 'compact'), '1.2');
+  assert.equal(logic.formatAmount(0.2849, 'ja-JP', 'compact'), '0.28');
+  assert.equal(logic.formatAmount(0, 'ja-JP', 'compact'), '0');
+});
+
+test('簡易の表示はゲームの画面と同じ切り方にする', () => {
+  // ゲームは小数 2 桁に丸めてから先頭 4 文字で切る．15.16 は 15.2 ではなく 15.1 になる
+  assert.equal(logic.formatAmount(15160, 'ja-JP', 'compact'), '15.1K');
+  assert.equal(logic.formatAmount(123456, 'ja-JP', 'compact'), '123K');
+  // 0.01 に満たない量は，ゼロと区別して出す
+  assert.equal(logic.formatAmount(0.004, 'ja-JP', 'compact'), '<0.01');
+  // 丸めで 1000 に届いても，ゲームと同じく接尾辞は繰り上げない
+  assert.equal(logic.formatAmount(999999, 'ja-JP', 'compact'), '1000K');
+});
+
+test('簡易の表示の前月比は符号つき', () => {
+  assert.equal(logic.formatDelta(53.32, 'ja-JP', 'compact'), '+53.3');
+  assert.equal(logic.formatDelta(-32.66, 'ja-JP', 'compact'), '-32.6');
+  assert.equal(logic.formatDelta(-1234567, 'ja-JP', 'compact'), '-1.23M');
+  assert.equal(logic.formatDelta(120280, 'ja-JP', 'compact'), '+120K');
+  assert.equal(logic.formatDelta(0, 'ja-JP', 'compact'), '0');
+  assert.equal(logic.formatDelta(-0.004, 'ja-JP', 'compact'), '-<0.01');
+  assert.equal(logic.formatDelta(null, 'ja-JP', 'compact'), null);
+});
+
+test('接尾辞を使い切るほど大きい値でも例外にならない', () => {
+  // 最後の接尾辞 Q は 10 の 30 乗．それより上は Q のまま桁が伸びる
+  assert.equal(logic.formatAmount(2.5e30, 'ja-JP', 'compact'), '2.5Q');
+  assert.equal(logic.formatAmount(1e33, 'ja-JP', 'compact'), '1000Q');
+  assert.equal(logic.formatAmount(1e36, 'ja-JP', 'compact'), '1000000Q');
+});
+
 test('尽きるまでの月数は切り捨てて多めに見せない', () => {
   assert.equal(logic.formatTtl(4, 'ja-JP'), '4.0');
   assert.equal(logic.formatTtl(9.96, 'ja-JP'), '9.9');
